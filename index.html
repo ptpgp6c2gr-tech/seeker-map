@@ -23,17 +23,22 @@ button{font-weight:700}
 label{display:block}
 summary{font-weight:700;padding:6px 0}
 li{margin:4px 0}
+#busy{position:fixed;left:16px;right:16px;top:25%;z-index:2000;display:flex;gap:14px;align-items:center;padding:20px;border-radius:12px;background:var(--live);color:#fff;font-size:20px;box-shadow:0 6px 24px #0008}
+#busy[hidden]{display:none}
+#busy i{flex:none;width:30px;height:30px;border:4px solid #fff6;border-top-color:#fff;border-radius:50%;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(1turn)}}
 </style>
 </head>
 <body>
 <header><b id="count">No stations loaded</b><span id="sync">Not synced</span></header>
 <div id="map"></div>
+<div id="busy" role="status" hidden><i></i><b id="busytext"></b></div>
 <div id="panel">
 <div id="setup">
 <input id="city" placeholder="City name"><button id="find">Find city</button><br>
 <select id="size"><option value="s">Small game</option><option value="m" selected>Medium game</option><option value="l">Large game</option></select>
 <select id="rad"><option value="0.75">15-minute walk (¾ mi)</option><option value="0.5">½ mile</option><option value="0.25">¼ mile</option></select>
-<button id="load" class="go">Draw search circle</button> <button id="back">Undo station removal</button>
+<button id="load" class="go">Draw search circle</button> <button id="redo">Clear circle</button> <button id="back">Undo station removal</button>
 <label><small>Drag from the centre of your search area outward. Then tap any station to remove it.</small></label>
 <label>Border <select id="tight"><option value="2">Tight</option><option value="3.5" selected>Normal</option><option value="8">Loose</option></select></label><br>
 <input id="code" placeholder="Shared team code" autocapitalize="off"><button id="join">Sync</button>
@@ -205,13 +210,16 @@ const CATS={airport:['Commercial airport','["aeroway"="aerodrome"]["iata"]["mili
  hospital:['Hospital','["amenity"="hospital"]'],library:['Library','["amenity"="library"]'],museum:['Museum','["tourism"="museum"]'],
  cinema:['Movie theater','["amenity"="cinema"]'],zoo:['Zoo','["tourism"="zoo"]'],aquarium:['Aquarium','["tourism"="aquarium"]'],
  park:['Amusement park','["tourism"="theme_park"]'],golf:['Golf course','["leisure"="golf_course"]'],
- consulate:['Foreign consulate','["diplomatic"~"consulate"]'],peak:['Mountain','["natural"="peak"]["name"]']};
+ consulate:['Foreign consulate','["diplomatic"~"consulate"]'],peak:['Mountain','["natural"="peak"]["name"]'],pass:['Mountain pass','["mountain_pass"="yes"]']};
 const opts=keys=>keys.map(k=>`<option value="${k}">${CATS[k][0]}</option>`).join('');
 const btns=(...a)=>a.map((t,i)=>`<button class="go" data-a="${i?0:1}">${t}</button>`).join(' ');
+const busy=t=>{$('busy').hidden=!t;$('busytext').textContent=t||''};
+let seq=0;
 async function overpass(q){
   for(let i=1;i<=4;i++){
     try{const r=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',body:new URLSearchParams({data:'[out:json][timeout:60];'+q})});
       if(r.ok)return(await r.json()).elements}catch(e){}
+    if(!$('busy').hidden)busy('The map server is busy. Still trying, please wait…');
     if(i<4)await new Promise(f=>setTimeout(f,5000*i));
   }
   throw 0;
@@ -247,7 +255,7 @@ function remember(id,data){
 const TAG={airport:t=>t.aeroway==='aerodrome',hospital:t=>t.amenity==='hospital',library:t=>t.amenity==='library',
  cinema:t=>t.amenity==='cinema',museum:t=>t.tourism==='museum',zoo:t=>t.tourism==='zoo',aquarium:t=>t.tourism==='aquarium',
  park:t=>t.tourism==='theme_park',golf:t=>t.leisure==='golf_course',consulate:t=>/consulate/.test(t.diplomatic),
- peak:t=>t.natural==='peak'&&t.name};
+ peak:t=>t.natural==='peak'&&t.name,pass:t=>t.mountain_pass==='yes'};
 async function prefetch(){
   if(!S.st.length)return;
   const id=areaId(), keys=Object.keys(TAG), note=$('ready');
@@ -263,7 +271,7 @@ async function find(){
   if(!S.st.length)return alert('Load stations first.');
   const t=$('type').value, c=$('cat').value, res=$('res'), far=c==='zoo'||c==='aquarium'||c==='park';
   const d=far?15:1;
-  res.textContent='Searching…';
+  busy('Searching for places, please wait…');
   try{
     if(c==='station'||c==='len')places=S.st;
     else{
@@ -274,7 +282,8 @@ async function find(){
         remember(id,{[c]:places});
       }
     }
-  }catch(e){res.textContent='Map data server is busy. Try again in a minute.';return}
+  }catch(e){busy();res.textContent='Map data server is busy. Try again in a minute.';return}
+  busy();
   if(t==='tent')places=places.filter(p=>dist(...me,p[0],p[1])<=d);
   if(!places.length&&t!=='tent'){res.textContent='None found. Use manual shade.';return}
   if(t==='tent'){
@@ -328,11 +337,12 @@ cv.addEventListener('pointermove',e=>{if(c0)ring.setRadius(map.distance(c0,map.m
 cv.addEventListener('pointerup',()=>{if(!c0)return;const c=c0,m=ring.getRadius();c0=null;drawing(false);if(m>400)load(c,m);else ring.remove()});
 cv.addEventListener('pointercancel',()=>{c0=null;drawing(false)});
 async function load(c,m){
-  $('load').disabled=true;
-  $('count').textContent='Loading stations…';
+  $('load').disabled=true;const mine=++seq;
+  busy('Searching for stations, please wait…');
   try{
     const box=`(around:${Math.round(m)},${c.lat},${c.lng})`;
     const els=await overpass(`node["railway"~"^(station|halt|tram_stop)$"]${box};out;`);
+    if(mine!==seq)return;
     const st=[];
     for(const{lat,lon,tags:g}of els){
       if(!g.name||/miniature|funicular/.test(g.station)||g.usage==='tourism')continue;
@@ -344,12 +354,13 @@ async function load(c,m){
       S={t:0,on:false,r:+$('rad').value,size:$('size').value,st,qs:{},rm:[],tight:+$('tight').value};
       edit();map.fitBounds(bounds());
     }
-  }catch(e){if(e===0)alert('Map data server is still busy. Try again in a minute.')}
-  $('load').disabled=false;ring.remove();apply();
+  }catch(e){if(mine!==seq)return;busy();if(e===0)alert('Map data server is still busy. Try again in a minute.')}
+  $('load').disabled=false;busy();apply();
 }
+$('redo').onclick=()=>{seq++;busy();drawing(false);$('load').disabled=false;if(ring)ring.remove();S.st=[];S.rm=[];edit()};
 $('rad').onchange=()=>{S.r=+$('rad').value;edit()};
 $('size').onchange=()=>{S.size=$('size').value;edit()};
-$('start').onclick=()=>{S.on=true;S.qs={};edit()};
+$('start').onclick=()=>{if(ring)ring.remove();S.on=true;S.qs={};edit()};
 $('end').onclick=()=>{if(!confirm('End the game for the whole team? Questions will be cleared.'))return;S.on=false;S.qs={};start=null;edit()};
 
 // team sync: encrypted, over a free public message relay

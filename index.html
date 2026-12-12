@@ -43,6 +43,7 @@ li{margin:4px 0}
 <button id="gps">Use my GPS</button> <small>or tap the map to place your pin</small><br>
 <select id="type"><option value="radar">Radar</option><option value="thermo">Thermometer</option><option value="match">Matching</option><option value="measure">Measuring</option><option value="tent">Tentacles</option><option value="shade">Manual shade</option></select>
 <div id="form"></div>
+<label><small id="ready"></small></label>
 <button id="undo">Undo last question</button> <button id="clear">Clear all</button>
 <details><summary>Questions asked</summary><ol id="log"></ol></details>
 <button id="end">End game</button>
@@ -195,7 +196,7 @@ function apply(){
   if(!on){$('size').value=S.size;$('rad').value=S.r;$('tight').value=S.tight||3.5}
   $('start').hidden=!S.st.length;
   render();
-  if(on!==locked){locked=on;lock();form()}
+  if(on!==locked){locked=on;lock();form();if(on)prefetch()}
 }
 function add(q){S.qs[Date.now()+'-'+Math.random().toString(36).slice(2,6)]=q;changed()}
 
@@ -232,6 +233,32 @@ function form(){
   if($('clr'))$('clr').onclick=()=>{shape=[];draw.setLatLngs([]);form()};
   answers();
 }
+// download every category once per game, so later searches are instant
+let store={id:'',data:{}};
+try{store=JSON.parse(localStorage.jlp)||store}catch(e){}
+const boxFor=pad=>{const la=S.st.map(s=>s[0]), lo=S.st.map(s=>s[1]);
+  return[Math.min(...la)-pad,Math.min(...lo)-pad,Math.max(...la)+pad,Math.max(...lo)+pad]};
+const areaId=()=>String(boxFor(.3));
+const toPlace=e=>{const p=e.center||e;return[+p.lat.toFixed(5),+p.lon.toFixed(5),e.tags.name||'Unnamed']};
+function remember(id,data){
+  store={id,data:{...(store.id===id?store.data:{}),...data}};
+  try{localStorage.jlp=JSON.stringify(store)}catch(e){}
+}
+const TAG={airport:t=>t.aeroway==='aerodrome',hospital:t=>t.amenity==='hospital',library:t=>t.amenity==='library',
+ cinema:t=>t.amenity==='cinema',museum:t=>t.tourism==='museum',zoo:t=>t.tourism==='zoo',aquarium:t=>t.tourism==='aquarium',
+ park:t=>t.tourism==='theme_park',golf:t=>t.leisure==='golf_course',consulate:t=>/consulate/.test(t.diplomatic),
+ peak:t=>t.natural==='peak'&&t.name};
+async function prefetch(){
+  if(!S.st.length)return;
+  const id=areaId(), keys=Object.keys(TAG), note=$('ready');
+  if(store.id===id&&keys.every(k=>store.data[k])){note.textContent='Places saved. Searches are instant.';return}
+  note.textContent='Downloading places in the background…';
+  try{
+    const els=await overpass(`(${keys.map(k=>`nwr${CATS[k][1]}(${boxFor(k==='airport'?1:.3)});`).join('')});out center;`);
+    remember(id,Object.fromEntries(keys.map(k=>[k,els.filter(e=>e.tags&&TAG[k](e.tags)).map(toPlace)])));
+    note.textContent='Places saved. Searches are instant.';
+  }catch(e){note.textContent='Download failed. Each search will fetch on its own.'}
+}
 async function find(){
   if(!S.st.length)return alert('Load stations first.');
   const t=$('type').value, c=$('cat').value, res=$('res'), far=c==='zoo'||c==='aquarium'||c==='park';
@@ -240,9 +267,12 @@ async function find(){
   try{
     if(c==='station'||c==='len')places=S.st;
     else{
-      const la=S.st.map(s=>s[0]), lo=S.st.map(s=>s[1]), pad=c==='airport'?1:.3;
-      const box=[Math.min(...la)-pad,Math.min(...lo)-pad,Math.max(...la)+pad,Math.max(...lo)+pad];
-      places=(await overpass(`nwr${CATS[c][1]}(${box});out center 800;`)).map(e=>{const p=e.center||e;return[+p.lat.toFixed(5),+p.lon.toFixed(5),e.tags.name||'Unnamed']});
+      const id=areaId();
+      if(store.id===id&&store.data[c])places=store.data[c];
+      else{
+        places=(await overpass(`nwr${CATS[c][1]}(${boxFor(c==='airport'?1:.3)});out center;`)).map(toPlace);
+        remember(id,{[c]:places});
+      }
     }
   }catch(e){res.textContent='Map data server is busy. Try again in a minute.';return}
   if(t==='tent')places=places.filter(p=>dist(...me,p[0],p[1])<=d);

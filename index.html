@@ -33,7 +33,9 @@ li{margin:4px 0}
 <input id="city" placeholder="City name"><button id="find">Find city</button><br>
 <select id="size"><option value="s">Small game</option><option value="m" selected>Medium game</option><option value="l">Large game</option></select>
 <select id="rad"><option value="0.75">15-minute walk (¾ mi)</option><option value="0.5">½ mile</option><option value="0.25">¼ mile</option></select>
-<button id="load" class="go">Load stations in view</button><br>
+<button id="load" class="go">Draw search circle</button> <button id="back">Undo station removal</button>
+<label><small>Drag from the centre of your search area outward. Then tap any station to remove it.</small></label>
+<label>Border <select id="tight"><option value="2">Tight</option><option value="3.5" selected>Normal</option><option value="8">Loose</option></select></label><br>
 <input id="code" placeholder="Shared team code" autocapitalize="off"><button id="join">Sync</button>
 <button id="start" class="go">Start game</button>
 </div>
@@ -47,6 +49,7 @@ li{margin:4px 0}
 </div>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/delaunator@5.0.1/delaunator.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script>
 const $=id=>document.getElementById(id), R=Math.PI/180;
@@ -80,27 +83,62 @@ function test(q){
   return()=>true;
 }
 let tests=[], out=new Set(), locked=null;
-let hull=[];
-function makeHull(){
-  const pts=S.st.flatMap(s=>Array.from({length:24},(_,i)=>[s[0]+Math.sin(i*15*R)*S.r/69.05, s[1]+Math.cos(i*15*R)*S.r/69.17/Math.cos(s[0]*R)]));
-  pts.sort((a,b)=>a[1]-b[1]||a[0]-b[0]);
-  const cross=(o,a,b)=>(a[1]-o[1])*(b[0]-o[0])-(a[0]-o[0])*(b[1]-o[1]);
-  const half=list=>{const h=[];for(const p of list){while(h.length>1&&cross(h[h.length-2],h[h.length-1],p)<=0)h.pop();h.push(p)}h.pop();return h};
-  return pts.length?[...half(pts),...half([...pts].reverse())]:[];
+let edges={fill:[],links:[]};
+// links: join every station to its nearest neighbours, so there are no breaks
+// fill: peel long-sided triangles from the outside in, so the edge hugs the stations
+function outline(){
+  if(S.st.length<3)return{fill:[],links:[]};
+  const P=S.st.map(s=>[s[1]*Math.cos(S.st[0][0]*R)*69.17,s[0]*69.05]);
+  const{triangles:t,halfedges:h}=Delaunator.from(P);
+  const next=e=>e%3===2?e-2:e+1, prev=e=>e%3===0?e+2:e-1;
+  const len=e=>Math.hypot(P[t[e]][0]-P[t[next(e)]][0],P[t[e]][1]-P[t[next(e)]][1]);
+  const pair=e=>[S.st[t[e]],S.st[t[next(e)]]];
+  const root=P.map((p,i)=>i), find=i=>root[i]===i?i:(root[i]=find(root[i]));
+  const links=[], all=[...t.keys()];
+  for(const e of all.filter(e=>h[e]<e).sort((a,b)=>len(a)-len(b))){
+    const a=find(t[e]), b=find(t[next(e)]);
+    if(a!==b){root[a]=b;links.push(pair(e))}
+  }
+  const gaps=P.map((p,i)=>P.reduce((m,q,j)=>i===j?m:Math.min(m,Math.hypot(p[0]-q[0],p[1]-q[1])),1e9)).sort((a,b)=>a-b);
+  const max=Math.max(1,gaps[gaps.length>>1])*(S.tight||3.5);
+  const dead=new Set(), queue=all.filter(e=>h[e]<0);
+  while(queue.length){
+    const e=queue.pop(), tri=e/3|0;
+    if(dead.has(tri)||len(e)<=max)continue;
+    dead.add(tri);
+    for(const f of[next(e),prev(e)])if(h[f]>=0)queue.push(h[f]);
+  }
+  const fill=all.filter(e=>!dead.has(e/3|0)&&(h[e]<0||dead.has(h[e]/3|0))).map(pair);
+  return{fill,links};
+}
+const inEdges=(E,a,b)=>E.reduce((c,[[y,x],[v,u]])=>(y>a)!==(v>a)&&b<(u-x)*(a-y)/(v-y)+x?!c:c,false);
+function segDist(a,b,[p,q]){
+  const k=Math.cos(a*R)*69.17, x=(p[1]-b)*k, y=(p[0]-a)*69.05, dx=(q[1]-b)*k-x, dy=(q[0]-a)*69.05-y;
+  const f=Math.max(0,Math.min(1,-(x*dx+y*dy)/(dx*dx+dy*dy||1)));
+  return Math.hypot(x+f*dx,y+f*dy);
 }
 const ok=(a,b)=>tests.every(f=>f(a,b));
 
 const Area=L.GridLayer.extend({createTile(c){
   const el=document.createElement('canvas');el.width=el.height=256;
+  if(!S.st.length)return el;
   const g=el.getContext('2d'), ll=(x,y)=>map.unproject([c.x*256+x,c.y*256+y],c.z);
-  const nw=ll(0,0), se=ll(256,256), dy=S.r/69, dx=dy/Math.cos(nw.lat*R);
-  const st=S.st.filter(s=>s[0]<nw.lat+dy&&s[0]>se.lat-dy&&s[1]>nw.lng-dx&&s[1]<se.lng+dx);
-  if(hull.length)for(let y=0;y<256;y+=4)for(let x=0;x<256;x+=4){
-    const p=ll(x+2,y+2);
-    const close=st.filter(s=>dist(p.lat,p.lng,s[0],s[1])<=S.r);
-    if(!inside(hull,p.lat,p.lng))continue;
-    g.fillStyle=(!close.length||close.some(s=>!out.has(s)))&&ok(p.lat,p.lng)?'rgba(214,0,109,.4)':'rgba(40,45,60,.4)';
-    g.fillRect(x,y,4,4);
+  const nw=ll(-4,-4), se=ll(260,260), dy=S.r/69, dx=dy/Math.cos(nw.lat*R);
+  const hit=(p,q,my,mx)=>Math.min(p[0],q[0])<nw.lat+my&&Math.max(p[0],q[0])>se.lat-my&&Math.min(p[1],q[1])<se.lng+mx&&Math.max(p[1],q[1])>nw.lng-mx;
+  const st=S.st.filter(s=>hit(s,s,dy,dx)), near_=[...edges.fill,...edges.links].filter(([p,q])=>hit(p,q,dy,dx));
+  const row=edges.fill.filter(([p,q])=>Math.max(p[0],q[0])>se.lat&&Math.min(p[0],q[0])<nw.lat);
+  const zone=p=>st.some(s=>dist(p.lat,p.lng,s[0],s[1])<=S.r)||inEdges(row,p.lat,p.lng)||near_.some(e=>segDist(p.lat,p.lng,e)<=S.r);
+  const Z=[];
+  for(let j=0;j<66;j++)for(let i=0;i<66;i++){const p=ll(i*4-2,j*4-2);Z.push(zone(p)&&p)}
+  for(let y=0;y<64;y++)for(let x=0;x<64;x++){
+    const k=(y+1)*66+x+1, p=Z[k];
+    if(!p)continue;
+    if(!Z[k-1]||!Z[k+1]||!Z[k-66]||!Z[k+66])g.fillStyle='#14213d';
+    else{
+      const close=st.filter(s=>dist(p.lat,p.lng,s[0],s[1])<=S.r);
+      g.fillStyle=(!close.length||close.some(s=>!out.has(s)))&&ok(p.lat,p.lng)?'rgba(214,0,109,.4)':'rgba(40,45,60,.4)';
+    }
+    g.fillRect(x*4,y*4,4,4);
   }
   return el;
 }});
@@ -119,15 +157,17 @@ function render(){
   tests=live.map(([,q])=>test(q));
   out=new Set([...gone].map(k=>S.st[k]));
   dots.clearLayers();let n=0;
-  hull=makeHull();if(hull.length)L.polygon(hull,{color:'#14213d',weight:3,fill:false,interactive:false}).addTo(dots);
+  edges=outline();
   S.st.forEach((s,k)=>{
     const yes=!gone.has(k)&&possible(s);n+=yes;
+    const m=L.circleMarker([s[0],s[1]],{radius:S.on?5:8,color:'#14213d',weight:2,fillColor:yes?'#d6006d':'#999',fillOpacity:1,bubblingMouseEvents:false}).addTo(dots);
+    if(!S.on){m.on('click',()=>{(S.rm=S.rm||[]).push(...S.st.splice(k,1));edit()});return}
     const box=document.createElement('div');
-    box.innerHTML=`<b>${esc(s[2])}</b><br><button>Hiding zone</button> <button>${S.on?'Rule out':'Remove station'}</button>`;
+    box.innerHTML=`<b>${esc(s[2])}</b><br><button>Hiding zone</button> <button>Rule out</button>`;
     const[z,x]=box.querySelectorAll('button');
     z.onclick=()=>L.circle([s[0],s[1]],{radius:(S.size==='l'?.5:.25)*1609.34,color:'#14213d'}).addTo(dots);
-    x.onclick=()=>{if(S.on)add({type:'drop',k,label:'Ruled out '+s[2]});else{S.st.splice(k,1);edit()}};
-    L.circleMarker([s[0],s[1]],{radius:4,color:'#14213d',weight:2,fillColor:yes?'#d6006d':'#999',fillOpacity:1}).bindPopup(box).addTo(dots);
+    x.onclick=()=>add({type:'drop',k,label:'Ruled out '+s[2]});
+    m.bindPopup(box);
   });
   $('count').textContent=S.st.length?`${n} of ${S.st.length} stations possible`:'No stations loaded';
   area.redraw();
@@ -142,7 +182,8 @@ function render(){
 function save(){try{localStorage.jl=JSON.stringify(S)}catch(e){}}
 function changed(){save();apply();send()}
 function edit(){S.t=Date.now();changed()}
-const bounds=()=>L.latLngBounds(makeHull());
+const bounds=()=>{const b=L.latLngBounds(S.st.map(s=>[s[0],s[1]])), d=S.r/55;
+  return L.latLngBounds([b.getSouth()-d,b.getWest()-d],[b.getNorth()+d,b.getEast()+d])};
 function lock(){
   map.setMaxBounds(null);map.setMinZoom(0);map.invalidateSize();
   if(!S.on||!S.st.length)return;
@@ -151,7 +192,7 @@ function lock(){
 }
 function apply(){
   const on=!!S.on;$('setup').hidden=on;$('game').hidden=!on;
-  if(!on){$('size').value=S.size;$('rad').value=S.r}
+  if(!on){$('size').value=S.size;$('rad').value=S.r;$('tight').value=S.tight||3.5}
   $('start').hidden=!S.st.length;
   render();
   if(on!==locked){locked=on;lock();form()}
@@ -242,26 +283,40 @@ $('find').onclick=async()=>{
   try{const[h]=await(await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q='+encodeURIComponent($('city').value))).json();
     const[a,b,c,d]=h.boundingbox.map(Number);map.fitBounds([[a,c],[b,d]])}catch(e){alert('City not found.')}
 };
-$('load').onclick=async()=>{
+let armed=false, ring, c0=null;
+const cv=map.getContainer();
+function drawing(v){
+  armed=v;const f=v?'disable':'enable';map.dragging[f]();map.touchZoom[f]();
+  cv.style.touchAction=v?'none':'';$('load').textContent=v?'Now drag on the map':'Draw search circle';
+}
+$('load').onclick=()=>drawing(true);
+$('back').onclick=()=>{if(S.rm&&S.rm.length){S.st.push(S.rm.pop());edit()}};
+$('tight').onchange=()=>{S.tight=+$('tight').value;edit()};
+cv.addEventListener('pointerdown',e=>{if(!armed||c0)return;c0=map.mouseEventToLatLng(e);cv.setPointerCapture(e.pointerId);
+  if(ring)ring.remove();ring=L.circle(c0,{radius:1,color:'#d6006d',interactive:false}).addTo(map)});
+cv.addEventListener('pointermove',e=>{if(c0)ring.setRadius(map.distance(c0,map.mouseEventToLatLng(e)))});
+cv.addEventListener('pointerup',()=>{if(!c0)return;const c=c0,m=ring.getRadius();c0=null;drawing(false);if(m>400)load(c,m);else ring.remove()});
+cv.addEventListener('pointercancel',()=>{c0=null;drawing(false)});
+async function load(c,m){
   $('load').disabled=true;
-  const b=map.getBounds();$('count').textContent='Loading stations…';
+  $('count').textContent='Loading stations…';
   try{
-    const box=`(${b.getSouth()},${b.getWest()},${b.getNorth()},${b.getEast()})`;
+    const box=`(around:${Math.round(m)},${c.lat},${c.lng})`;
     const els=await overpass(`node["railway"~"^(station|halt|tram_stop)$"]${box};out;`);
     const st=[];
     for(const{lat,lon,tags:g}of els){
       if(!g.name||/miniature|funicular/.test(g.station)||g.usage==='tourism')continue;
       if(!st.some(s=>s[2]===g.name&&dist(lat,lon,s[0],s[1])<.3))st.push([+lat.toFixed(5),+lon.toFixed(5),g.name]);
     }
-    if(st.length>1500)alert('Too many stations. Zoom in.');
+    if(st.length>1500)alert('Too many stations. Draw a smaller circle.');
     else{
-      if(!st.length)throw alert('No rail stations found in view.');
-      S={t:0,on:false,r:+$('rad').value,size:$('size').value,st,qs:{}};
+      if(!st.length)throw alert('No rail stations found in that circle.');
+      S={t:0,on:false,r:+$('rad').value,size:$('size').value,st,qs:{},rm:[],tight:+$('tight').value};
       edit();map.fitBounds(bounds());
     }
   }catch(e){if(e===0)alert('Map data server is still busy. Try again in a minute.')}
-  $('load').disabled=false;apply();
-};
+  $('load').disabled=false;ring.remove();apply();
+}
 $('rad').onchange=()=>{S.r=+$('rad').value;edit()};
 $('size').onchange=()=>{S.size=$('size').value;edit()};
 $('start').onclick=()=>{S.on=true;S.qs={};edit()};

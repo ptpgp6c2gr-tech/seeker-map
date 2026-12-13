@@ -49,7 +49,7 @@ li{margin:6px 0}
 <div id="pop" hidden><div><b id="popt"></b><div id="popn"></div><p id="popb"></p><button id="popok" class="go">Got it</button></div></div>
 <div id="busy" role="status" hidden><i></i><b id="busytext"></b></div>
 <div id="panel">
-<div id="dl" hidden><div class="bar"><i id="fill"></i></div><small id="ready"></small></div>
+<div id="dl" hidden><div class="bar"><i id="fill"></i></div><small id="ready"></small> <button id="retry" hidden>Retry download</button></div>
 <div id="setup">
 <select id="preset"><option value="">Choose a city…</option></select>
 <input id="city" placeholder="City name"><button id="find">Find city</button><br>
@@ -61,6 +61,7 @@ li{margin:6px 0}
 <label>Border <select id="tight"><option value="2">Tight</option><option value="3.5" selected>Normal</option><option value="8">Loose</option></select></label><br>
 <input id="code" placeholder="Shared team code" autocapitalize="off"><button id="join">Sync</button>
 <button id="start" class="go">Start game</button> <button id="savecity">Save city file</button>
+<label><input type="checkbox" id="backup"> Use backup map server (run by VK, a Russian company) if the main one fails</label>
 </div>
 <div id="game" hidden>
 <button id="exit" class="go" hidden>Show whole map</button>
@@ -260,12 +261,20 @@ const opts=keys=>keys.map(k=>`<option value="${k}">${CATS[k][0]}</option>`).join
 const btns=(...a)=>a.map((t,i)=>`<button class="go" data-a="${i?0:1}">${t}</button>`).join(' ');
 const busy=t=>{$('busy').hidden=!t;$('busytext').textContent=t||''};
 let seq=0;
+const MAIN='https://overpass-api.de/api/interpreter', BACKUP='https://maps.mail.ru/osm/tools/overpass/api/interpreter';
+let held=0, why='';
+// ask politely: wait 30 s after "too many requests", and stop asking a server that refuses us
 async function overpass(q){
-  for(let i=1;i<=4;i++){
-    try{const r=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',body:new URLSearchParams({data:'[out:json][timeout:60];'+q})});
-      if(r.ok){const j=await r.json();if(!/error/i.test(j.remark||''))return j.elements}}catch(e){}
-    if(!$('busy').hidden)busy('The map server is busy. Still trying, please wait…');
-    if(i<4)await new Promise(f=>setTimeout(f,2000*i));
+  const servers=[...(Date.now()>held?[MAIN]:[]),...($('backup').checked?[BACKUP]:[])];
+  for(const url of servers)for(let i=0;i<2;i++){
+    try{
+      const r=await fetch(url,{method:'POST',body:new URLSearchParams({data:'[out:json][timeout:60];'+q}),signal:AbortSignal.timeout(90000)});
+      if(r.ok){const x=await r.json();if(!/error/i.test(x.remark||''))return x.elements;why='query timed out';break}
+      why='error '+r.status;
+      if(r.status===429&&i===0){if(!$('busy').hidden)busy('Too many requests. Waiting 30 seconds…');await new Promise(f=>setTimeout(f,30000));continue}
+      if(url===MAIN&&(r.status===429||r.status===406))held=Date.now()+(r.status===406?3600000:120000);
+    }catch(e){why='no response';if(url===MAIN&&e.name!=='TimeoutError')held=Date.now()+60000}
+    break;
   }
   throw 0;
 }
@@ -407,10 +416,10 @@ async function prefetch(){
   const est=n=>times[n]||(n==='elevation'?5:/places|divisions|parks|water/.test(n)?30:15);
   const show=()=>{
     if(running!==mine)return clearInterval(timer);
-    const sec=Math.max(5,Math.round([...left].reduce((a,n)=>a+(began[n]?Math.max(est(n)-(Date.now()-began[n])/1000,3):est(n)),0)/2));
-    $('dl').hidden=false;$('fill').style.width=100*(total-left.size)/total+'%';
+    const sec=Math.max(5,Math.round([...left].reduce((a,n)=>a+(began[n]?Math.max(est(n)-(Date.now()-began[n])/1000,3):est(n)),0)));
+    $('dl').hidden=false;$('retry').hidden=!!left.size||!failed.length;$('fill').style.width=100*(total-left.size)/total+'%';
     $('ready').textContent=left.size?`${total-left.size} of ${total} ready · about ${sec<60?sec+' sec':Math.ceil(sec/60)+' min'} left (estimate)`
-      :failed.length?`Could not download: ${failed.join(', ')}. It will retry when used.`:'All map data saved.';
+      :failed.length?`Could not download: ${failed.join(', ')}. Map server: ${why||'unknown error'}.`:'All map data saved.';
   };
   const timer=setInterval(show,1000);show();
   const work=async()=>{while(tasks.length&&running===mine){
@@ -423,7 +432,7 @@ async function prefetch(){
     }catch(e){failed.push(name)}
     left.delete(name);show();
   }};
-  await Promise.all([work(),work()]);
+  await work();
   clearInterval(timer);show();
   if(running===mine)running='';
 }
@@ -740,6 +749,9 @@ $('join').onclick=async()=>{
 try{if(localStorage.jlc){$('code').value=localStorage.jlc;$('join').click()}}catch(e){}
 [...$('type').options].forEach(o=>{const b=document.createElement('button');b.textContent=o.text;b.onclick=()=>{$('type').value=o.value;form()};$('chips').append(b)});
 $('type').hidden=true;
+try{$('backup').checked=!!localStorage.jlb}catch(e){}
+$('backup').onchange=()=>{try{localStorage.jlb=$('backup').checked?'1':''}catch(e){}};
+$('retry').onclick=()=>{$('retry').hidden=true;prefetch()};
 $('popok').onclick=()=>$('pop').hidden=true;
 new ResizeObserver(()=>map.invalidateSize()).observe($('map'));
 apply();

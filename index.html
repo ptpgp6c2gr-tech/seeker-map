@@ -51,6 +51,7 @@ li{margin:6px 0}
 <div id="panel">
 <div id="dl" hidden><div class="bar"><i id="fill"></i></div><small id="ready"></small></div>
 <div id="setup">
+<select id="preset"><option value="">Choose a city…</option></select>
 <input id="city" placeholder="City name"><button id="find">Find city</button><br>
 <select id="mode"><option value="rail">Rail stations</option><option value="car">Car game (circle only, no rail)</option></select>
 <select id="size"><option value="s">Small game</option><option value="m" selected>Medium game</option><option value="l">Large game</option></select>
@@ -59,7 +60,7 @@ li{margin:6px 0}
 <label><small>Drag from the centre of your search area outward. Then tap any station to remove it.</small></label>
 <label>Border <select id="tight"><option value="2">Tight</option><option value="3.5" selected>Normal</option><option value="8">Loose</option></select></label><br>
 <input id="code" placeholder="Shared team code" autocapitalize="off"><button id="join">Sync</button>
-<button id="start" class="go">Start game</button>
+<button id="start" class="go">Start game</button> <button id="savecity">Save city file</button>
 </div>
 <div id="game" hidden>
 <button id="exit" class="go" hidden>Show whole map</button>
@@ -239,7 +240,7 @@ function lock(){
 function apply(){
   const on=!!S.on;if(!on)focus=null;$('exit').hidden=!focus;$('setup').hidden=on;$('game').hidden=!on;
   if(!on){$('size').value=S.size;$('rad').value=S.r;$('tight').value=S.tight||3.5}
-  $('start').hidden=!has();
+  $('start').hidden=!has();$('savecity').hidden=!(S.pack&&has());$('preset').value=S.pack&&has()?S.pack.id:'';
   if(has())$('mode').value=S.car?'car':'rail';
   const car=$('mode').value==='car';
   $('rad').hidden=$('back').hidden=$('tight').parentElement.hidden=car;
@@ -295,9 +296,10 @@ const ready=new Promise(done=>{
   catch(e){done()}
 });
 const boxFor=pad=>{
-  const c=S.car||S.ring, b=c&&L.latLng(c[0],c[1]).toBounds(c[2]*3219), pts=b?[[b.getSouth(),b.getWest()],[b.getNorth(),b.getEast()]]:S.st, la=pts.map(s=>s[0]), lo=pts.map(s=>s[1]);
+  const c=(S.pack&&S.pack.ring)||S.car||S.ring, b=c&&L.latLng(c[0],c[1]).toBounds(c[2]*3219), pts=b?[[b.getSouth(),b.getWest()],[b.getNorth(),b.getEast()]]:S.st, la=pts.map(s=>s[0]), lo=pts.map(s=>s[1]);
   return[Math.min(...la)-pad,Math.min(...lo)-pad,Math.max(...la)+pad,Math.max(...lo)+pad]};
-const areaId=()=>String(boxFor(.3));
+const areaId=()=>S.pack?'pack:'+S.pack.id:String(boxFor(.3));
+function persist(){try{if(db)db.transaction('c','readwrite').objectStore('c').put(store,'s')}catch(e){}}
 const toPlace=e=>{const p=e.center||e;return[+p.lat.toFixed(5),+p.lon.toFixed(5),e.tags.name||'Unnamed']};
 function remember(id,data){
   store={id,data:{...(store.id===id?store.data:{}),...data}};
@@ -376,7 +378,7 @@ function crosses(p,s,E){
   return odd;
 }
 async function terrain(){
-  const id=areaId();if(demId===id)return;
+  const id=bounds().toBBoxString();if(demId===id)return;
   const b=bounds(), tile=(p,z)=>map.project(p,z).divideBy(256).floor();
   let z=12,a,c;
   for(;;z--){a=tile(b.getNorthWest(),z);c=tile(b.getSouthEast(),z);if((c.x-a.x+1)*(c.y-a.y+1)<=30||z<5)break}
@@ -396,6 +398,7 @@ function elev(a,b){
 async function prefetch(){
   if(!has()||running===areaId())return;
   const mine=running=areaId();await ready;
+  if(S.pack&&store.id!==mine){const f=await fromFile(S.pack.id);if(f){store={id:mine,data:f.data};persist()}}
   const tasks=[['places',points],['divisions',()=>get('divs2')],
     ...[['transit lines','transit'],['parks','green'],['water','water'],['coastline','coast'],['fast rail','hsr'],['landmass','island'],['state borders','bord4'],['county borders','bord6'],['country borders','bord2']]
       .filter(x=>!(S.car&&x[1]==='transit')).map(([n,k])=>[n,()=>get(k)]),['elevation',terrain]];
@@ -620,10 +623,54 @@ cv.addEventListener('pointerdown',e=>{if(!armed||c0)return;c0=map.mouseEventToLa
 cv.addEventListener('pointermove',e=>{if(c0)ring.setRadius(map.distance(c0,map.mouseEventToLatLng(e)))});
 cv.addEventListener('pointerup',()=>{if(!c0)return;const c=c0,m=ring.getRadius();c0=null;drawing(false);if(m>400)load(c,m);else ring.remove()});
 cv.addEventListener('pointercancel',()=>{c0=null;drawing(false)});
-async function load(c,m){
+// name, latitude, longitude, radius in miles
+const CITIES={dc:['Washington DC',38.905,-77.04,27],phl:['Philadelphia',39.953,-75.165,17],nyc:['New York',40.73,-73.94,16],
+ bos:['Boston',42.355,-71.065,13],chi:['Chicago',41.88,-87.69,18],sf:['San Francisco Bay Area',37.72,-122.15,30],
+ la:['Los Angeles',34.04,-118.15,29],pdx:['Portland OR',45.52,-122.7,17],sea:['Seattle WA',47.56,-122.29,22],
+ dal:['Dallas TX',32.85,-96.83,22],slc:['Salt Lake City',40.68,-111.9,18],den:['Denver',39.74,-104.9,19],knox:['Knoxville (car game)',35.96,-83.92,12]};
+Object.entries(CITIES).forEach(([k,v])=>$('preset').add(new Option(v[0],k)));
+async function fromFile(id){
+  try{const r=await fetch(id+'.city',{cache:'no-cache'});if(!r.ok)return null;
+    return JSON.parse(await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).text())}catch(e){return null}
+}
+$('preset').onchange=async()=>{
+  const id=$('preset').value, v=CITIES[id];if(!v)return;
+  drawing(false);if(ring)ring.remove();
+  busy(`Loading ${v[0]}…`);const f=await fromFile(id);busy();
+  const car=id==='knox';$('mode').value=car?'car':'rail';
+  if(!f){
+    const pack={id,ring:[v[1],v[2],v[3]]};
+    map.fitBounds(L.latLng(v[1],v[2]).toBounds(v[3]*3219));
+    return load(L.latLng(v[1],v[2]),v[3]*1609.34,pack);
+  }
+  S={t:0,on:false,r:f.r,size:$('size').value,st:car?[]:f.data.stations,qs:{},rm:[],tight:+$('tight').value,pack:{id,ring:f.ring},ring:f.ring};
+  if(car)S.car=f.ring;
+  store={id:areaId(),data:f.data};persist();
+  edit();map.fitBounds(bounds());prefetch();
+};
+$('savecity').onclick=async()=>{
+  if(running)return alert('Wait for the download to finish first.');
+  const keys=[...Object.keys(TAG),'divs2','green','water','coast','hsr','island','bord2','bord4','bord6',...(S.car?[]:['transit'])];
+  const missing=keys.filter(k=>store.id!==areaId()||!store.data[k]);
+  if(missing.length&&!confirm(`${missing.length} items have not downloaded. Save anyway?`))return;
+  const whole=String(S.car||S.ring)===String(S.pack.ring);
+  const file={r:S.r,ring:S.pack.ring,data:{...store.data,stations:whole?S.st:store.data.stations||S.st}};
+  const blob=await new Response(new Blob([JSON.stringify(file)]).stream().pipeThrough(new CompressionStream('gzip'))).blob();
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=S.pack.id+'.city';a.click();
+  alert(`${a.download} is ${(blob.size/1e6).toFixed(1)} MB. Upload it next to index.html.`);
+};
+async function load(c,m,given){
+  const mi=m/1609.34;
+  const within_=S.pack&&dist(c.lat,c.lng,S.pack.ring[0],S.pack.ring[1])+mi<=S.pack.ring[2]+.5;
+  const pack=given||(within_?S.pack:undefined);
   if($('mode').value==='car'){
-    S={t:0,on:false,car:[+c.lat.toFixed(5),+c.lng.toFixed(5),+(m/1609.34).toFixed(2)],r:S.r,size:$('size').value,st:[],qs:{},rm:[]};
-    ring.remove();edit();map.fitBounds(bounds());prefetch();return;
+    S={t:0,on:false,car:[+c.lat.toFixed(5),+c.lng.toFixed(5),+(m/1609.34).toFixed(2)],r:S.r,size:$('size').value,st:[],qs:{},rm:[],pack};
+    if(ring)ring.remove();edit();map.fitBounds(bounds());prefetch();return;
+  }
+  if(pack&&!given&&store.id==='pack:'+pack.id&&store.data.stations){
+    const st=store.data.stations.filter(s=>dist(c.lat,c.lng,s[0],s[1])<=mi);
+    S={t:0,on:false,r:+$('rad').value,size:$('size').value,st,qs:{},rm:[],tight:+$('tight').value,pack,ring:[c.lat,c.lng,mi]};
+    if(ring)ring.remove();edit();map.fitBounds(bounds());prefetch();return;
   }
   $('load').disabled=true;const mine=++seq;
   busy('Searching for stations, please wait…');
@@ -639,14 +686,15 @@ async function load(c,m){
     if(st.length>1500)alert('Too many stations. Draw a smaller circle.');
     else{
       if(!st.length)throw alert('No rail stations found in that circle.');
-      S={t:0,on:false,r:+$('rad').value,size:$('size').value,st,qs:{},rm:[],tight:+$('tight').value,ring:[+c.lat.toFixed(5),+c.lng.toFixed(5),+(m/1609.34).toFixed(2)]};
+      S={t:0,on:false,r:+$('rad').value,size:$('size').value,st,qs:{},rm:[],tight:+$('tight').value,ring:[+c.lat.toFixed(5),+c.lng.toFixed(5),+(m/1609.34).toFixed(2)],pack};
+      if(given)remember(areaId(),{stations:st});
       edit();map.fitBounds(bounds());prefetch();
     }
   }catch(e){if(mine!==seq)return;busy();if(e===0)alert('Map data server is still busy. Try again in a minute.')}
   $('load').disabled=false;busy();apply();
 }
-$('redo').onclick=()=>{seq++;busy();drawing(false);$('load').disabled=false;if(ring)ring.remove();S.st=[];S.car=null;S.rm=[];edit()};
-$('mode').onchange=()=>{if(ring)ring.remove();S.st=[];S.car=null;S.rm=[];edit()};
+$('redo').onclick=()=>{seq++;busy();drawing(false);$('load').disabled=false;if(ring)ring.remove();S.st=[];S.car=S.ring=null;S.rm=[];edit()};
+$('mode').onchange=()=>{if(ring)ring.remove();S.st=[];S.car=S.ring=S.pack=null;S.rm=[];edit()};
 $('zonepin').onclick=()=>showZone(me);
 $('rad').onchange=()=>{S.r=+$('rad').value;edit()};
 $('size').onchange=()=>{S.size=$('size').value;edit()};

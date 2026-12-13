@@ -6,8 +6,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <title>Seeker Map</title>
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;700&display=swap">
+<link rel="stylesheet" href="vendor/leaflet.css">
+
 <style>
 :root{--ink:#14213d;--paper:#fff;--soft:#eef0f6;--live:#d6006d}
 @media(prefers-color-scheme:dark){:root{--ink:#eef1f8;--paper:#151b2b;--soft:#252d44;color-scheme:dark}}
@@ -49,10 +49,10 @@ li{margin:6px 0}
 <div id="pop" hidden><div><b id="popt"></b><div id="popn"></div><p id="popb"></p><button id="popok" class="go">Got it</button></div></div>
 <div id="busy" role="status" hidden><i></i><b id="busytext"></b></div>
 <div id="panel">
-<div id="dl" hidden><div class="bar"><i id="fill"></i></div><small id="ready"></small> <button id="retry" hidden>Retry download</button></div>
+<div id="dl" hidden><small id="ready"></small></div>
 <div id="setup">
 <select id="preset"><option value="">Choose a city…</option></select>
-<input id="city" placeholder="City name"><button id="find">Find city</button><br>
+
 <select id="mode"><option value="rail">Rail stations</option><option value="car">Car game (circle only, no rail)</option></select>
 <select id="size"><option value="s">Small game</option><option value="m" selected>Medium game</option><option value="l">Large game</option></select>
 <select id="rad"><option value="0.75">15-minute walk (¾ mi)</option><option value="0.5">½ mile</option><option value="0.25">¼ mile</option></select>
@@ -60,8 +60,8 @@ li{margin:6px 0}
 <label><small>Drag from the centre of your search area outward. Then tap any station to remove it.</small></label>
 <label>Border <select id="tight"><option value="2">Tight</option><option value="3.5" selected>Normal</option><option value="8">Loose</option></select></label><br>
 <input id="code" placeholder="Shared team code" autocapitalize="off"><button id="join">Sync</button>
-<button id="start" class="go">Start game</button> <button id="savecity">Save city file</button>
-<label><input type="checkbox" id="backup"> Use backup map server (run by VK, a Russian company) if the main one fails</label>
+<button id="start" class="go">Start game</button>
+
 </div>
 <div id="game" hidden>
 <button id="exit" class="go" hidden>Show whole map</button>
@@ -75,9 +75,9 @@ li{margin:6px 0}
 <button id="end">End game</button>
 </div>
 </div>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/delaunator@5.0.1/delaunator.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script src="vendor/leaflet.js"></script>
+<script src="vendor/delaunator.js"></script>
+<script src="vendor/mqtt.js"></script>
 <script>
 const $=id=>document.getElementById(id), R=Math.PI/180;
 const esc=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
@@ -241,7 +241,7 @@ function lock(){
 function apply(){
   const on=!!S.on;if(!on)focus=null;$('exit').hidden=!focus;$('setup').hidden=on;$('game').hidden=!on;
   if(!on){$('size').value=S.size;$('rad').value=S.r;$('tight').value=S.tight||3.5}
-  $('start').hidden=!has();$('savecity').hidden=!(S.pack&&has());$('preset').value=S.pack&&has()?S.pack.id:'';
+  $('start').hidden=!has();$('preset').value=S.pack&&has()?S.pack.id:'';
   if(has())$('mode').value=S.car?'car':'rail';
   const car=$('mode').value==='car';
   $('rad').hidden=$('back').hidden=$('tight').parentElement.hidden=car;
@@ -261,23 +261,6 @@ const opts=keys=>keys.map(k=>`<option value="${k}">${CATS[k][0]}</option>`).join
 const btns=(...a)=>a.map((t,i)=>`<button class="go" data-a="${i?0:1}">${t}</button>`).join(' ');
 const busy=t=>{$('busy').hidden=!t;$('busytext').textContent=t||''};
 let seq=0;
-const MAIN='https://overpass-api.de/api/interpreter', BACKUP='https://maps.mail.ru/osm/tools/overpass/api/interpreter';
-let held=0, why='';
-// ask politely: wait 30 s after "too many requests", and stop asking a server that refuses us
-async function overpass(q){
-  const servers=[...(Date.now()>held?[MAIN]:[]),...($('backup').checked?[BACKUP]:[])];
-  for(const url of servers)for(let i=0;i<2;i++){
-    try{
-      const r=await fetch(url,{method:'POST',body:new URLSearchParams({data:'[out:json][timeout:60];'+q}),signal:AbortSignal.timeout(90000)});
-      if(r.ok){const x=await r.json();if(!/error/i.test(x.remark||''))return x.elements;why='query timed out';break}
-      why='error '+r.status;
-      if([429,502,503,504].includes(r.status)&&i===0){if(!$('busy').hidden)busy('Map server is busy. Waiting 30 seconds…');await new Promise(f=>setTimeout(f,30000));continue}
-      if(url===MAIN&&(r.status===429||r.status===406))held=Date.now()+(r.status===406?3600000:120000);
-    }catch(e){why='no response';if(url===MAIN&&e.name!=='TimeoutError')held=Date.now()+60000}
-    break;
-  }
-  throw 0;
-}
 function form(){
   const t=$('type').value, f=$('form');
   [...$('chips').children].forEach((b,i)=>b.classList.toggle('on',$('type').options[i].value===t));places=[];pending=null;
@@ -320,65 +303,25 @@ const TAG={airport:t=>t.aeroway==='aerodrome',hospital:t=>t.amenity==='hospital'
  peak:t=>t.natural==='peak'&&t.name,parks:t=>t.leisure==='park'&&t.name};
 let running='', pending=null, demZ=0, demId='';
 const dem=new Map();
-async function points(){
-  const id=areaId(), keys=Object.keys(TAG);
-  if(store.id===id&&keys.every(k=>store.data[k]))return;
-  const els=await overpass(`(${keys.map(k=>`nwr${CATS[k][1]}(${boxFor(k==='airport'?1:.3)});`).join('')});out center;`);
-  remember(id,Object.fromEntries(keys.map(k=>[k,els.filter(e=>e.tags&&TAG[k](e.tags)).map(toPlace)])));
-}
-const G=els=>els.flatMap(e=>e.geometry?[e.geometry]:(e.members||[]).filter(m=>m.type==='way'&&m.geometry).map(m=>m.geometry));
-const named=els=>els.map(e=>({name:(e.tags&&e.tags.name)||'Unnamed',lines:toLines(G([e]))}));
 const segsOf=lines=>lines.flatMap(l=>l.slice(1).map((b,i)=>[l[i],b]));
 const dl=(p,E)=>E.reduce((n,e)=>Math.min(n,segDist(...p,e)),1e9);
-// distant coasts and borders come from a small ready-made world file
-async function farLines(file){
-  const o=bounds().getCenter(), r=await fetch(`https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/${file}.geojson`);
-  if(!r.ok)throw 0;
-  const lines=(await r.json()).features.flatMap(f=>f.geometry.type==='LineString'?[f.geometry.coordinates]:f.geometry.coordinates);
-  const d=p=>dist(o.lat,o.lng,p[1],p[0]);
-  const max=lines.reduce((m,l)=>l.reduce((n,p)=>Math.min(n,d(p)),m),1e9)+o.distanceTo(bounds().getNorthEast())/800+50;
-  return toLines(lines.map(l=>l.map(p=>d(p)<max?{lat:p[1],lon:p[0]}:null)));
-}
-async function fetchKey(k){
-  const box=p=>`(${boxFor(p)})`, both=(sel,b)=>`(way${sel}${b};rel${sel}${b};);`;
-  const level=n=>`["boundary"="administrative"]["admin_level"${n==='10'?'~"^(9|10)$"':`="${n}"`}]`;
-  if(k.startsWith('divs')){
-    const o=bounds().getCenter(), mid=[o.lat,o.lng];
-    const b=box(.012), els=await overpass(`way["boundary"="administrative"]${b}->.w;.w out geom;rel(bw.w)["boundary"="administrative"]["admin_level"~"^(4|6|8|9|10)$"];out body;is_in(${mid})->.a;rel(pivot.a)["boundary"="administrative"];out tags;`);
-    const ways=new Map(els.filter(e=>e.type==='way'&&e.geometry).map(e=>[e.id,e]));
-    const home=new Map(els.filter(e=>e.type==='relation'&&!e.members).map(e=>[e.id,e]));
-    const rels=els.filter(e=>e.type==='relation'&&e.members), ids=new Set(rels.map(e=>e.id));
-    return[...rels,...[...home.values()].filter(e=>!ids.has(e.id))].map(r=>{
-      const w=(r.members||[]).map(m=>m.type==='way'&&ways.get(m.ref)).filter(Boolean), sea=x=>!!x.tags&&x.tags.maritime==='yes';
-      return{id:r.id,name:(r.tags&&r.tags.name)||'Unnamed',in:home.has(r.id),mid,level:+r.tags.admin_level,lines:toLines(w.filter(x=>!sea(x)).map(x=>x.geometry)),wet:toLines(w.filter(sea).map(x=>x.geometry))};
-    });
-  }
-  if(k.startsWith('bord')||k==='hsr'||k==='coast'){
-    for(const pad of k==='coast'||k==='bord2'?[1]:[1,6]){
-      const b=box(pad), els=await overpass(k==='hsr'?`way["highspeed"="yes"]${b};out geom${b};`:k==='coast'?`way["natural"="coastline"]${b};out geom${b};`:`rel${level(k.slice(4))}${b};way(r)${b}["maritime"!="yes"];out geom${b};`);
-      if(els.length)return toLines(G(els));
-    }
-    if(k==='coast')return farLines('ne_50m_coastline');
-    if(k==='bord2')return farLines('ne_50m_admin_0_boundary_lines_land');
-    return[];
-  }
-  const b=box(.1);
-  if(k==='water')return toLines(G(await overpass(`(way["natural"="water"]["name"]${b};rel["natural"="water"]["name"]${b};way["waterway"="river"]["name"]${b};);out geom${b};`)));
-  if(k==='green')return toLines(G(await overpass(`${both('["leisure"="park"]["name"]',b)}out geom${b};`)));
-  if(k==='island')return named(await overpass(`${both('["place"="island"]',b)}out geom;`));
-  const by={};
-  for(const r of await overpass(`rel["route"~"^(subway|light_rail|train|tram|monorail)$"]${b};out geom${b};`)){
-    const g=r.tags, n=`${g.network||g.operator||''} ${g.ref||g.name||'line'}`.trim();
-    (by[n]=by[n]||{name:n,metro:/subway|light_rail/.test(g.route),lines:[]}).lines.push(...toLines(G([r])));
-  }
-  return Object.values(by);
-}
-const jobs={};
-function get(k){
+// all map data comes from the city file in this repository
+let loading=null, loadingId='';
+function prefetch(){
+  if(!S.pack)return Promise.resolve();
   const id=areaId();
-  if(store.id===id&&store.data[k])return Promise.resolve(store.data[k]);
-  return jobs[id+k]||(jobs[id+k]=fetchKey(k).then(d=>{remember(id,{[k]:d});return d}).finally(()=>delete jobs[id+k]));
+  if(loadingId===id)return loading;
+  loadingId=id;
+  return loading=ready.then(async()=>{
+    if(store.id!==id){
+      const f=await fromFile(S.pack.id);
+      if(f){store={id,data:f.data};persist();render()}
+      else{$('dl').hidden=false;$('ready').textContent='City file not found. Run the build on GitHub.'}
+    }
+    loadingId='';
+  });
 }
+async function get(k){await prefetch();const d=store.id===areaId()&&store.data[k];if(!d)throw 0;return d}
 // is there an odd number of border crossings between two points?
 function crosses(p,s,E){
   const side=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])>0;
@@ -386,62 +329,12 @@ function crosses(p,s,E){
   for(const[u,v]of E)if(side(p,s,u)!==side(p,s,v)&&side(u,v,p)!==side(u,v,s))odd=!odd;
   return odd;
 }
-async function terrain(){
-  const id=bounds().toBBoxString();if(demId===id)return;
-  const b=bounds(), tile=(p,z)=>map.project(p,z).divideBy(256).floor();
-  let z=12,a,c;
-  for(;;z--){a=tile(b.getNorthWest(),z);c=tile(b.getSouthEast(),z);if((c.x-a.x+1)*(c.y-a.y+1)<=30||z<5)break}
-  const jobs=[];
-  for(let x=a.x;x<=c.x;x++)for(let y=a.y;y<=c.y;y++)jobs.push(new Promise((res,rej)=>{
-    const i=new Image();i.crossOrigin='anonymous';i.onerror=rej;
-    i.onload=()=>{const g=Object.assign(document.createElement('canvas'),{width:256,height:256}).getContext('2d');g.drawImage(i,0,0);dem.set(`${z}/${x}/${y}`,g.getImageData(0,0,256,256).data);res()};
-    i.src=`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`}));
-  await Promise.all(jobs);demZ=z;demId=id;
-}
 function elev(a,b){
-  if(!demZ)return null;
-  const p=map.project([a,b],demZ).floor(), d=dem.get(`${demZ}/${p.x>>8}/${p.y>>8}`);
-  if(!d)return null;
-  const i=((p.y&255)*256+(p.x&255))*4;return d[i]*256+d[i+1]+d[i+2]/256-32768;
+  const d=store.id===areaId()&&store.data.dem;if(!d)return null;
+  const i=Math.round((d.n-a)/(d.n-d.s)*(d.N-1)), j=Math.round((b-d.w)/(d.e-d.w)*(d.N-1));
+  return i<0||j<0||i>=d.N||j>=d.N?null:d.v[i*d.N+j];
 }
-async function prefetch(){
-  if(!has()||running===areaId())return;
-  const mine=running=areaId();await ready;
-  if(S.pack&&store.id!==mine){const f=await fromFile(S.pack.id);if(f){store={id:mine,data:f.data};persist()}}
-  const tasks=[['places',points],['divisions',()=>get('divs2')],
-    ...[['transit lines','transit'],['parks','green'],['water','water'],['coastline','coast'],['fast rail','hsr'],['landmass','island'],['state borders','bord4'],['county borders','bord6'],['country borders','bord2']]
-      .filter(x=>!(S.car&&x[1]==='transit')).map(([n,k])=>[n,()=>get(k)]),['elevation',terrain]];
-  const total=tasks.length, left=new Set(tasks.map(t=>t[0])), failed=[], began={};
-  let times={};try{times=JSON.parse(localStorage.jlt)||{}}catch(e){}
-  const est=n=>times[n]||(n==='elevation'?5:/places|divisions|parks|water/.test(n)?30:15);
-  const show=()=>{
-    if(running!==mine)return clearInterval(timer);
-    const sec=Math.max(5,Math.round([...left].reduce((a,n)=>a+(began[n]?Math.max(est(n)-(Date.now()-began[n])/1000,3):est(n)),0)));
-    $('dl').hidden=false;$('retry').hidden=!!left.size||!failed.length;$('fill').style.width=100*(total-left.size)/total+'%';
-    $('ready').textContent=left.size?`${total-left.size} of ${total} ready · about ${sec<60?sec+' sec':Math.ceil(sec/60)+' min'} left (estimate)`
-      :failed.length?`Could not download: ${failed.join(', ')}. Map server: ${why||'unknown error'}.`:'All map data saved.';
-  };
-  const timer=setInterval(show,1000);show();
-  const work=async()=>{while(tasks.length&&running===mine){
-    const[name,task]=tasks.shift();began[name]=Date.now();
-    try{
-      await task();
-      const took=(Date.now()-began[name])/1000;
-      if(took>1){times[name]=took;try{localStorage.jlt=JSON.stringify(times)}catch(e){}}
-      if(Object.values(S.qs).some(q=>q.ref||q.type==='sea'))render();
-    }catch(e){failed.push(name)}
-    left.delete(name);show();
-  }};
-  await work();
-  clearInterval(timer);show();
-  if(running===mine)running='';
-}
-const asked=new Set();
-const need=k=>{
-  const d=store.id===areaId()&&store.data[k];
-  if(!d&&!asked.has(k)){asked.add(k);ready.then(()=>get(k)).then(()=>render()).catch(()=>{}).finally(()=>asked.delete(k))}
-  return d;
-};
+const need=k=>{const d=store.id===areaId()&&store.data[k];if(!d)prefetch();return d};
 // grid index: is any segment within m miles of a point?
 function within(E,m){
   if(!E.length)return()=>false;
@@ -454,7 +347,7 @@ function within(E,m){
 }
 function special(q){
   const p=q.p;
-  if(q.type==='sea')return(a,b)=>{const h=elev(a,b);if(h===null){if(!demZ)prefetch();return true}return(Math.abs(h)<Math.abs(q.h))===q.yes};
+  if(q.type==='sea')return(a,b)=>{const h=elev(a,b);if(h===null){prefetch();return true}return(Math.abs(h)<Math.abs(q.h))===q.yes};
   if(q.type==='street'){const f=within(segsOf(q.lines),q.yes?.05:.02);return(a,b)=>f(a,b)===q.yes}
   if(q.type==='div'&&!q.rel)return()=>true;
   const d=need(q.ref);
@@ -508,16 +401,16 @@ async function lineUI(t,c,res){
   const none=msg=>{res.textContent=msg};
   const yn=t==='match'?btns('Same','Different'):btns('Closer','Further');
   if(c==='sea'){
-    await terrain();const h=elev(...me);
+    await prefetch();const h=elev(...me);
     if(h===null)return none('Move your pin inside the play area.');
     return show({type:'sea',h},`You are <b>${Math.round(Math.abs(h)*3.281)} ft</b> from sea level<br>${yn}`);
   }
   if(c==='street'){
-    const close=await overpass(`way["highway"]["name"](around:200,${me});out geom;`);
-    if(!close.length)return none('No named street near your pin.');
-    const best=close.map(e=>[dl(me,segsOf(toLines([e.geometry]))),e.tags.name]).sort((a,b)=>a[0]-b[0])[0][1];
-    const all=await overpass(`way["highway"]["name"="${best.replace(/["\\]/g,'\\$&')}"](${boxFor(0)});out geom;`);
-    return show({type:'street',lines:toLines(G(all))},`Your street: <b>${esc(best)}</b><br>${yn}`);
+    const r=await fetch(S.pack.id+'.streets');if(!r.ok)throw 0;
+    const all=JSON.parse(await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).text());
+    let best,m=1e9;
+    for(const n in all){const v=dl(me,segsOf(all[n]));if(v<m){m=v;best=n}}
+    return show({type:'street',lines:all[best]},`Your street: <b>${esc(best)}</b><br>${yn}`);
   }
   if(c.startsWith('adm')){
     const n=+c.slice(3), r=(await get('divs2')).find(x=>(x.level===n||(n===10&&x.level===9))&&x.in!==crosses(x.mid,me,segsOf([...x.lines,...x.wet])));
@@ -549,16 +442,8 @@ async function find(){
   }
   busy('Searching for places, please wait…');
   try{
-    if(c==='station'||c==='len')places=S.st;
-    else{
-      const id=areaId();
-      if(store.id===id&&store.data[c])places=store.data[c];
-      else{
-        places=(await overpass(`nwr${CATS[c][1]}(${boxFor(c==='airport'?1:.3)});out center;`)).map(toPlace);
-        remember(id,{[c]:places});
-      }
-    }
-  }catch(e){busy();res.textContent='Map data server is busy. Try again in a minute.';return}
+    places=c==='station'||c==='len'?S.st:await get(c);
+  }catch(e){busy();res.textContent='Could not load the city file.';return}
   busy();
   if(t==='tent')places=places.filter(p=>dist(...me,p[0],p[1])<=d);
   if(!places.length&&t!=='tent'){res.textContent='None found. Use manual shade.';return}
@@ -614,10 +499,6 @@ map.on('click',e=>{
 $('gps').onclick=()=>navigator.geolocation.getCurrentPosition(p=>{setMe({lat:p.coords.latitude,lng:p.coords.longitude});map.panTo(me)},()=>alert('Allow location access for this site.'),{enableHighAccuracy:true});
 
 // setup
-$('find').onclick=async()=>{
-  try{const[h]=await(await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q='+encodeURIComponent($('city').value))).json();
-    const[a,b,c,d]=h.boundingbox.map(Number);map.fitBounds([[a,c],[b,d]])}catch(e){alert('City not found.')}
-};
 let armed=false, ring, c0=null;
 const cv=map.getContainer();
 function drawing(v){
@@ -632,12 +513,11 @@ cv.addEventListener('pointerdown',e=>{if(!armed||c0)return;c0=map.mouseEventToLa
 cv.addEventListener('pointermove',e=>{if(c0)ring.setRadius(map.distance(c0,map.mouseEventToLatLng(e)))});
 cv.addEventListener('pointerup',()=>{if(!c0)return;const c=c0,m=ring.getRadius();c0=null;drawing(false);if(m>400)load(c,m);else ring.remove()});
 cv.addEventListener('pointercancel',()=>{c0=null;drawing(false)});
-// name, latitude, longitude, radius in miles
-const CITIES={dc:['Washington DC',38.905,-77.04,27],phl:['Philadelphia',39.953,-75.165,17],nyc:['New York',40.73,-73.94,16],
- bos:['Boston',42.355,-71.065,13],chi:['Chicago',41.88,-87.69,18],sf:['San Francisco Bay Area',37.72,-122.15,30],
- la:['Los Angeles',34.04,-118.15,29],pdx:['Portland OR',45.52,-122.7,17],sea:['Seattle WA',47.56,-122.29,22],
- dal:['Dallas TX',32.85,-96.83,22],slc:['Salt Lake City',40.68,-111.9,18],den:['Denver',39.74,-104.9,19],knox:['Knoxville (car game)',35.96,-83.92,12]};
-Object.entries(CITIES).forEach(([k,v])=>$('preset').add(new Option(v[0],k)));
+let CITIES={};
+fetch('cities.json',{cache:'no-cache'}).then(r=>r.json()).then(j=>{
+  CITIES=j;for(const k in j)$('preset').add(new Option(j[k].name,k));
+  $('preset').value=S.pack&&has()?S.pack.id:'';
+});
 async function fromFile(id){
   try{const r=await fetch(id+'.city',{cache:'no-cache'});if(!r.ok)return null;
     return JSON.parse(await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).text())}catch(e){return null}
@@ -645,65 +525,29 @@ async function fromFile(id){
 $('preset').onchange=async()=>{
   const id=$('preset').value, v=CITIES[id];if(!v)return;
   drawing(false);if(ring)ring.remove();
-  busy(`Loading ${v[0]}…`);const f=await fromFile(id);busy();
-  const car=id==='knox';$('mode').value=car?'car':'rail';
-  if(!f){
-    const pack={id,ring:[v[1],v[2],v[3]]};
-    map.fitBounds(L.latLng(v[1],v[2]).toBounds(v[3]*3219));
-    return load(L.latLng(v[1],v[2]),v[3]*1609.34,pack);
-  }
-  S={t:0,on:false,r:f.r,size:$('size').value,st:car?[]:f.data.stations,qs:{},rm:[],tight:+$('tight').value,pack:{id,ring:f.ring},ring:f.ring};
-  if(car)S.car=f.ring;
+  busy(`Loading ${v.name}…`);const f=await fromFile(id);busy();
+  if(!f){$('preset').value='';return alert('That city has not been built yet. Run the build on GitHub.')}
+  $('mode').value=v.car?'car':'rail';
+  S={t:0,on:false,r:f.r,size:$('size').value,st:v.car?[]:f.data.stations,qs:{},rm:[],tight:+$('tight').value,pack:{id,ring:f.ring},ring:f.ring};
+  if(v.car)S.car=f.ring;
   store={id:areaId(),data:f.data};persist();
-  edit();map.fitBounds(bounds());prefetch();
+  edit();map.fitBounds(bounds());
 };
-$('savecity').onclick=async()=>{
-  if(running)return alert('Wait for the download to finish first.');
-  const keys=[...Object.keys(TAG),'divs2','green','water','coast','hsr','island','bord2','bord4','bord6',...(S.car?[]:['transit'])];
-  const missing=keys.filter(k=>store.id!==areaId()||!store.data[k]);
-  if(missing.length&&!confirm(`${missing.length} items have not downloaded. Save anyway?`))return;
-  const whole=String(S.car||S.ring)===String(S.pack.ring);
-  const file={r:S.r,ring:S.pack.ring,data:{...store.data,stations:whole?S.st:store.data.stations||S.st}};
-  const blob=await new Response(new Blob([JSON.stringify(file)]).stream().pipeThrough(new CompressionStream('gzip'))).blob();
-  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=S.pack.id+'.city';a.click();
-  alert(`${a.download} is ${(blob.size/1e6).toFixed(1)} MB. Upload it next to index.html.`);
-};
-async function load(c,m,given){
-  const mi=m/1609.34;
-  const within_=S.pack&&dist(c.lat,c.lng,S.pack.ring[0],S.pack.ring[1])+mi<=S.pack.ring[2]+.5;
-  const pack=given||(within_?S.pack:undefined);
-  if($('mode').value==='car'){
-    S={t:0,on:false,car:[+c.lat.toFixed(5),+c.lng.toFixed(5),+(m/1609.34).toFixed(2)],r:S.r,size:$('size').value,st:[],qs:{},rm:[],pack};
-    if(ring)ring.remove();edit();map.fitBounds(bounds());prefetch();return;
+async function load(c,m){
+  const mi=m/1609.34, pack=S.pack;
+  if(!pack||dist(c.lat,c.lng,pack.ring[0],pack.ring[1])+mi>pack.ring[2]+.5){
+    if(ring)ring.remove();return alert('Pick a city first, then draw inside its 30-mile circle.');
   }
-  if(pack&&!given&&store.id==='pack:'+pack.id&&store.data.stations){
-    const st=store.data.stations.filter(s=>dist(c.lat,c.lng,s[0],s[1])<=mi);
-    S={t:0,on:false,r:+$('rad').value,size:$('size').value,st,qs:{},rm:[],tight:+$('tight').value,pack,ring:[c.lat,c.lng,mi]};
-    if(ring)ring.remove();edit();map.fitBounds(bounds());prefetch();return;
-  }
-  $('load').disabled=true;const mine=++seq;
-  busy('Searching for stations, please wait…');
   try{
-    const bb=L.latLng(c).toBounds(2*m), box=`(${bb.getSouth()},${bb.getWest()},${bb.getNorth()},${bb.getEast()})`;
-    const els=await overpass(`node["railway"~"^(station|halt|tram_stop)$"]${box};out;`);
-    if(mine!==seq)return;
-    const st=[];
-    for(const{lat,lon,tags:g}of els){
-      if(!g.name||dist(c.lat,c.lng,lat,lon)>mi||/miniature|funicular/.test(g.station)||g.usage==='tourism')continue;
-      if(!st.some(s=>s[2]===g.name&&dist(lat,lon,s[0],s[1])<.3))st.push([+lat.toFixed(5),+lon.toFixed(5),g.name]);
-    }
-    if(st.length>1500)alert('Too many stations. Draw a smaller circle.');
-    else{
-      if(!st.length)throw alert('No rail stations found in that circle.');
-      S={t:0,on:false,r:+$('rad').value,size:$('size').value,st,qs:{},rm:[],tight:+$('tight').value,ring:[+c.lat.toFixed(5),+c.lng.toFixed(5),+(m/1609.34).toFixed(2)],pack};
-      if(given)remember(areaId(),{stations:st});
-      edit();map.fitBounds(bounds());prefetch();
-    }
-  }catch(e){if(mine!==seq)return;busy();if(e===0)alert(`Map server could not load the stations (${why||'unknown error'}). Wait a few minutes, then pick the city again.`)}
-  $('load').disabled=false;busy();apply();
+    const car=$('mode').value==='car', all=car?[]:await get('stations');
+    S={t:0,on:false,r:+$('rad').value,size:$('size').value,st:all.filter(s=>dist(c.lat,c.lng,s[0],s[1])<=mi),qs:{},rm:[],tight:+$('tight').value,pack,ring:[c.lat,c.lng,mi]};
+    if(car)S.car=S.ring;
+    if(ring)ring.remove();edit();map.fitBounds(bounds());
+  }catch(e){alert('Could not load the city file.')}
 }
+
 $('redo').onclick=()=>{seq++;busy();drawing(false);$('load').disabled=false;if(ring)ring.remove();S.st=[];S.car=S.ring=null;S.rm=[];edit()};
-$('mode').onchange=()=>{if(ring)ring.remove();S.st=[];S.car=S.ring=S.pack=null;S.rm=[];edit()};
+$('mode').onchange=()=>{const p=S.pack;if(p)load(L.latLng(p.ring[0],p.ring[1]),p.ring[2]*1609.34)};
 $('zonepin').onclick=()=>showZone(me);
 $('rad').onchange=()=>{S.r=+$('rad').value;edit()};
 $('size').onchange=()=>{S.size=$('size').value;edit()};
@@ -749,9 +593,6 @@ $('join').onclick=async()=>{
 try{if(localStorage.jlc){$('code').value=localStorage.jlc;$('join').click()}}catch(e){}
 [...$('type').options].forEach(o=>{const b=document.createElement('button');b.textContent=o.text;b.onclick=()=>{$('type').value=o.value;form()};$('chips').append(b)});
 $('type').hidden=true;
-try{$('backup').checked=!!localStorage.jlb}catch(e){}
-$('backup').onchange=()=>{try{localStorage.jlb=$('backup').checked?'1':''}catch(e){}};
-$('retry').onclick=()=>{$('retry').hidden=true;prefetch()};
 $('popok').onclick=()=>$('pop').hidden=true;
 new ResizeObserver(()=>map.invalidateSize()).observe($('map'));
 apply();

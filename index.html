@@ -271,7 +271,7 @@ async function overpass(q){
       const r=await fetch(url,{method:'POST',body:new URLSearchParams({data:'[out:json][timeout:60];'+q}),signal:AbortSignal.timeout(90000)});
       if(r.ok){const x=await r.json();if(!/error/i.test(x.remark||''))return x.elements;why='query timed out';break}
       why='error '+r.status;
-      if(r.status===429&&i===0){if(!$('busy').hidden)busy('Too many requests. Waiting 30 seconds…');await new Promise(f=>setTimeout(f,30000));continue}
+      if([429,502,503,504].includes(r.status)&&i===0){if(!$('busy').hidden)busy('Map server is busy. Waiting 30 seconds…');await new Promise(f=>setTimeout(f,30000));continue}
       if(url===MAIN&&(r.status===429||r.status===406))held=Date.now()+(r.status===406?3600000:120000);
     }catch(e){why='no response';if(url===MAIN&&e.name!=='TimeoutError')held=Date.now()+60000}
     break;

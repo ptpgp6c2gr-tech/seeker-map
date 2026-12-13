@@ -303,6 +303,15 @@ const G=els=>els.flatMap(e=>e.geometry?[e.geometry]:(e.members||[]).filter(m=>m.
 const named=els=>els.map(e=>({name:(e.tags&&e.tags.name)||'Unnamed',lines:toLines(G([e]))}));
 const segsOf=lines=>lines.flatMap(l=>l.slice(1).map((b,i)=>[l[i],b]));
 const dl=(p,E)=>E.reduce((n,e)=>Math.min(n,segDist(...p,e)),1e9);
+// distant coasts and borders come from a small ready-made world file
+async function farLines(file){
+  const o=bounds().getCenter(), r=await fetch(`https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/${file}.geojson`);
+  if(!r.ok)throw 0;
+  const lines=(await r.json()).features.flatMap(f=>f.geometry.type==='LineString'?[f.geometry.coordinates]:f.geometry.coordinates);
+  const d=p=>dist(o.lat,o.lng,p[1],p[0]);
+  const max=lines.reduce((m,l)=>l.reduce((n,p)=>Math.min(n,d(p)),m),1e9)+o.distanceTo(bounds().getNorthEast())/800+50;
+  return toLines(lines.map(l=>l.map(p=>d(p)<max?{lat:p[1],lon:p[0]}:null)));
+}
 async function fetchKey(k){
   const box=p=>`(${boxFor(p)})`, both=(sel,b)=>`(way${sel}${b};rel${sel}${b};);`;
   const level=n=>`["boundary"="administrative"]["admin_level"${n==='10'?'~"^(9|10)$"':`="${n}"`}]`;
@@ -315,10 +324,12 @@ async function fetchKey(k){
     });
   }
   if(k.startsWith('bord')||k==='hsr'||k==='coast'){
-    for(const pad of k==='hsr'?[1,6]:[1,6,15]){
+    for(const pad of k==='coast'||k==='bord2'?[1]:[1,6]){
       const b=box(pad), els=await overpass(k==='hsr'?`way["highspeed"="yes"]${b};out geom${b};`:k==='coast'?`way["natural"="coastline"]${b};out geom${b};`:`rel${level(k.slice(4))}${b};way(r)${b}["maritime"!="yes"];out geom${b};`);
       if(els.length)return toLines(G(els));
     }
+    if(k==='coast')return farLines('ne_50m_coastline');
+    if(k==='bord2')return farLines('ne_50m_admin_0_boundary_lines_land');
     return[];
   }
   const b=box(.1);
@@ -367,7 +378,7 @@ async function prefetch(){
   if(running||!has())return;
   running=true;await ready;
   const note=$('ready');
-  const tasks=[points,...['divs','transit','green','water','coast','hsr','island'].map(k=>()=>get(k)),terrain];
+  const tasks=[points,...(S.car?['divs']:['divs','transit']).map(k=>()=>get(k)),terrain];
   const total=tasks.length;let n=0,failed=0;
   note.textContent=`Downloading map data: 0 of ${total}…`;
   const work=async()=>{while(tasks.length){
@@ -375,10 +386,15 @@ async function prefetch(){
     note.textContent=`Downloading map data: ${++n} of ${total}…`;
   }};
   await Promise.all([work(),work()]);
-  note.textContent=failed?`${failed} downloads failed. Those will retry when used.`:'All map data saved. Searches are fast.';
+  note.textContent=failed?`${failed} downloads failed. Those will retry when used.`:'Main map data saved.';
   running=false;
 }
-const need=k=>{const d=store.id===areaId()&&store.data[k];if(!d)prefetch();return d};
+const asked=new Set();
+const need=k=>{
+  const d=store.id===areaId()&&store.data[k];
+  if(!d&&!asked.has(k)){asked.add(k);ready.then(()=>get(k)).then(()=>render()).catch(()=>{}).finally(()=>asked.delete(k))}
+  return d;
+};
 // grid index: is any segment within m miles of a point?
 function within(E,m){
   if(!E.length)return()=>false;

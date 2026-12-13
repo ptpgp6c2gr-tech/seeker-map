@@ -1,0 +1,15 @@
+{
+ "dc":{"name":"Washington DC","lat":38.905,"lng":-77.035,"states":["district-of-columbia","maryland","virginia"]},
+ "phl":{"name":"Philadelphia","lat":39.952,"lng":-75.165,"states":["pennsylvania","new-jersey","delaware"]},
+ "nyc":{"name":"New York","lat":40.754,"lng":-73.985,"states":["new-york","new-jersey","connecticut"]},
+ "bos":{"name":"Boston","lat":42.357,"lng":-71.060,"states":["massachusetts","new-hampshire"]},
+ "chi":{"name":"Chicago","lat":41.880,"lng":-87.630,"states":["illinois","indiana"]},
+ "sf":{"name":"San Francisco","lat":37.789,"lng":-122.401,"states":["california"]},
+ "la":{"name":"Los Angeles","lat":34.050,"lng":-118.250,"states":["california"]},
+ "pdx":{"name":"Portland OR","lat":45.520,"lng":-122.678,"states":["oregon","washington"]},
+ "sea":{"name":"Seattle WA","lat":47.606,"lng":-122.333,"states":["washington"]},
+ "dal":{"name":"Dallas TX","lat":32.780,"lng":-96.800,"states":["texas"]},
+ "slc":{"name":"Salt Lake City","lat":40.761,"lng":-111.891,"states":["utah"]},
+ "den":{"name":"Denver","lat":39.747,"lng":-104.992,"states":["colorado"]},
+ "knox":{"name":"Knoxville (car game)","lat":35.964,"lng":-83.920,"states":["tennessee"],"car":true}
+}

@@ -599,7 +599,7 @@ function answers(){
         if(q.type==='tline')q.i=+$('pick').value;
       }
     }
-    add(q);form();if(q.key)tell(q);
+    add(q);form();
   });
 }
 $('type').onchange=form;
@@ -684,12 +684,12 @@ async function load(c,m,given){
   $('load').disabled=true;const mine=++seq;
   busy('Searching for stations, please wait…');
   try{
-    const box=`(around:${Math.round(m)},${c.lat},${c.lng})`;
+    const bb=L.latLng(c).toBounds(2*m), box=`(${bb.getSouth()},${bb.getWest()},${bb.getNorth()},${bb.getEast()})`;
     const els=await overpass(`node["railway"~"^(station|halt|tram_stop)$"]${box};out;`);
     if(mine!==seq)return;
     const st=[];
     for(const{lat,lon,tags:g}of els){
-      if(!g.name||/miniature|funicular/.test(g.station)||g.usage==='tourism')continue;
+      if(!g.name||dist(c.lat,c.lng,lat,lon)>mi||/miniature|funicular/.test(g.station)||g.usage==='tourism')continue;
       if(!st.some(s=>s[2]===g.name&&dist(lat,lon,s[0],s[1])<.3))st.push([+lat.toFixed(5),+lon.toFixed(5),g.name]);
     }
     if(st.length>1500)alert('Too many stations. Draw a smaller circle.');
@@ -699,7 +699,7 @@ async function load(c,m,given){
       if(given)remember(areaId(),{stations:st});
       edit();map.fitBounds(bounds());prefetch();
     }
-  }catch(e){if(mine!==seq)return;busy();if(e===0)alert('Map data server is still busy. Try again in a minute.')}
+  }catch(e){if(mine!==seq)return;busy();if(e===0)alert(`Map server could not load the stations (${why||'unknown error'}). Wait a few minutes, then pick the city again.`)}
   $('load').disabled=false;busy();apply();
 }
 $('redo').onclick=()=>{seq++;busy();drawing(false);$('load').disabled=false;if(ring)ring.remove();S.st=[];S.car=S.ring=null;S.rm=[];edit()};
@@ -731,7 +731,7 @@ async function receive(msg){
     for(const[id,q]of Object.entries(n.qs))if(!S.qs[id]||q.del&&!S.qs[id].del){if(q.key&&!S.qs[id])fresh=q;S.qs[id]=q;got=true}
     extra=Object.entries(S.qs).some(([id,q])=>!n.qs[id]||q.del&&!n.qs[id].del);
   }
-  if(got){save();apply();if(fresh)tell(fresh)}
+  if(got){save();apply()}
   if(extra)send();
 }
 $('join').onclick=async()=>{

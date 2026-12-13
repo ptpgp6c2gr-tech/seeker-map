@@ -279,7 +279,7 @@ const ready=new Promise(done=>{
   catch(e){done()}
 });
 const boxFor=pad=>{
-  const b=S.car&&bounds(), pts=b?[[b.getSouth(),b.getWest()],[b.getNorth(),b.getEast()]]:S.st, la=pts.map(s=>s[0]), lo=pts.map(s=>s[1]);
+  const c=S.car||S.ring, b=c&&L.latLng(c[0],c[1]).toBounds(c[2]*3219), pts=b?[[b.getSouth(),b.getWest()],[b.getNorth(),b.getEast()]]:S.st, la=pts.map(s=>s[0]), lo=pts.map(s=>s[1]);
   return[Math.min(...la)-pad,Math.min(...lo)-pad,Math.max(...la)+pad,Math.max(...lo)+pad]};
 const areaId=()=>String(boxFor(.3));
 const toPlace=e=>{const p=e.center||e;return[+p.lat.toFixed(5),+p.lon.toFixed(5),e.tags.name||'Unnamed']};
@@ -307,14 +307,13 @@ async function fetchKey(k){
   const box=p=>`(${boxFor(p)})`, both=(sel,b)=>`(way${sel}${b};rel${sel}${b};);`;
   const level=n=>`["boundary"="administrative"]["admin_level"${n==='10'?'~"^(9|10)$"':`="${n}"`}]`;
   if(k==='divs'){
-    const b=box(.25), els=await overpass(`rel["boundary"="administrative"]["admin_level"~"^(2|4|6|8|9|10)$"]${b};out body;way(r)${b};out geom${b};`);
+    const b=box(.012), els=await overpass(`way["boundary"="administrative"]${b}->.w;.w out geom;rel(bw.w)["boundary"="administrative"]["admin_level"~"^(2|4|6|8|9|10)$"];out body;`);
     const ways=new Map(els.filter(e=>e.type==='way'&&e.geometry).map(e=>[e.id,e]));
     return els.filter(e=>e.type==='relation').map(r=>{
       const w=r.members.map(m=>m.type==='way'&&ways.get(m.ref)).filter(Boolean), sea=x=>!!x.tags&&x.tags.maritime==='yes';
       return{id:r.id,level:+r.tags.admin_level,lines:toLines(w.filter(x=>!sea(x)).map(x=>x.geometry)),wet:toLines(w.filter(sea).map(x=>x.geometry))};
     });
   }
-  if(k==='bord4'||k==='bord6'){const l=(await get('divs')).filter(x=>x.level===+k.slice(4)).flatMap(x=>x.lines);if(l.length)return l}
   if(k.startsWith('bord')||k==='hsr'||k==='coast'){
     for(const pad of k==='hsr'?[1,6]:[1,6,15]){
       const b=box(pad), els=await overpass(k==='hsr'?`way["highspeed"="yes"]${b};out geom${b};`:k==='coast'?`way["natural"="coastline"]${b};out geom${b};`:`rel${level(k.slice(4))}${b};way(r)${b}["maritime"!="yes"];out geom${b};`);
@@ -368,7 +367,7 @@ async function prefetch(){
   if(running||!has())return;
   running=true;await ready;
   const note=$('ready');
-  const tasks=[points,...['divs','transit','bord4','bord6','green','water','coast','hsr','island'].map(k=>()=>get(k)),terrain];
+  const tasks=[points,...['divs','transit','green','water','coast','hsr','island'].map(k=>()=>get(k)),terrain];
   const total=tasks.length;let n=0,failed=0;
   note.textContent=`Downloading map data: 0 of ${total}…`;
   const work=async()=>{while(tasks.length){
@@ -565,7 +564,7 @@ async function load(c,m){
     if(st.length>1500)alert('Too many stations. Draw a smaller circle.');
     else{
       if(!st.length)throw alert('No rail stations found in that circle.');
-      S={t:0,on:false,r:+$('rad').value,size:$('size').value,st,qs:{},rm:[],tight:+$('tight').value};
+      S={t:0,on:false,r:+$('rad').value,size:$('size').value,st,qs:{},rm:[],tight:+$('tight').value,ring:[+c.lat.toFixed(5),+c.lng.toFixed(5),+(m/1609.34).toFixed(2)]};
       edit();map.fitBounds(bounds());
     }
   }catch(e){if(mine!==seq)return;busy();if(e===0)alert('Map data server is still busy. Try again in a minute.')}

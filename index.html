@@ -28,8 +28,6 @@ button:active{transform:scale(.97)}
 #chips button{white-space:nowrap;border-radius:99px;padding:8px 14px}
 #chips .on{background:var(--live);color:#fff}
 #form{padding:8px 0}
-#cost{font-size:14px;margin:4px 0;padding:8px 12px;border-radius:10px;background:var(--soft)}
-#cost:empty{display:none}
 label{display:block}
 summary{font-weight:700;padding:8px 0}
 li{margin:6px 0}
@@ -69,7 +67,6 @@ li{margin:6px 0}
 <button id="gps">Use my GPS</button> <small>or tap the map to place your pin</small><br>
 <div id="chips"></div><select id="type"><option value="radar">Radar</option><option value="thermo">Thermometer</option><option value="match">Matching</option><option value="measure">Measuring</option><option value="tent">Tentacles</option><option value="shade">Manual shade</option></select>
 <div id="form"></div>
-<div id="cost"></div>
 
 <button id="undo">Undo last question</button> <button id="clear">Clear all</button>
 <details><summary>Questions asked</summary><ol id="log"></ol></details>
@@ -90,7 +87,7 @@ L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© <a
 if(!/^https?:$/.test(location.protocol))alert('The map will be blocked when opened as a file. Upload index.html to a web host and open its https address.');
 const pin=L.marker(me,{draggable:true}).addTo(map), dots=L.layerGroup().addTo(map), draw=L.polygon([]).addTo(map);
 pin.on('dragend',()=>setMe(pin.getLatLng()));
-function setMe(p){me=[p.lat,p.lng];pin.setLatLng(me);form()}
+function setMe(p){me=[p.lat,p.lng];pin.setLatLng(me);const had=$('res')&&$('res').innerHTML;form();if(had&&$('res'))find()}
 
 // geometry (distances in miles)
 const dist=(a,b,c,d)=>Math.hypot((d-b)*Math.cos((a+c)/2*R)*69.17,(c-a)*69.05);
@@ -257,7 +254,7 @@ const CATS={airport:['Commercial airport','["aeroway"="aerodrome"]["iata"]["mili
  hospital:['Hospital','["amenity"="hospital"]'],library:['Library','["amenity"="library"]'],museum:['Museum','["tourism"="museum"]'],
  cinema:['Movie theater','["amenity"="cinema"]'],zoo:['Zoo','["tourism"="zoo"]'],aquarium:['Aquarium','["tourism"="aquarium"]'],
  park:['Amusement park','["tourism"="theme_park"]'],golf:['Golf course','["leisure"="golf_course"]'],
- consulate:['Foreign consulate','["diplomatic"~"consulate"]'],peak:['Mountain','["natural"="peak"]["name"]']};
+ consulate:['Foreign consulate','["diplomatic"~"consulate"]'],peak:['Mountain','["natural"="peak"]["name"]'],parks:['Park','["leisure"="park"]["name"]']};
 const opts=keys=>keys.map(k=>`<option value="${k}">${CATS[k][0]}</option>`).join('');
 const btns=(...a)=>a.map((t,i)=>`<button class="go" data-a="${i?0:1}">${t}</button>`).join(' ');
 const busy=t=>{$('busy').hidden=!t;$('busytext').textContent=t||''};
@@ -279,11 +276,11 @@ function form(){
   if(t==='thermo')f.innerHTML=`<button id="a">Start here</button> ${start?`Moved ${dist(...start,...me).toFixed(2)} mi<br>${btns('Hotter','Colder')}`:'then travel and move your pin'}<br><small>Minimum ½ or 3 mi${S.size!=='s'?', also 10':''}${S.size==='l'?' or 50':''}</small>`;
   if(t==='shade')f.innerHTML=`Tap the map to outline an area (${shape.length} points). The hider is:<br>${btns('Inside','Outside')} <button id="clr">Clear</button><br><input id="note" placeholder="What was asked?">`;
   if(t==='match'||t==='measure'||t==='tent'){
-    if(t==='tent'&&S.size==='s'){f.textContent='Tentacles are only for medium and large games.';$('cost').textContent='';return}
-    const keys=t==='tent'?['museum','library','cinema','hospital',...(S.size==='l'?['zoo','aquarium','park']:[])]:Object.keys(CATS).filter(k=>!S.car||k!=='station');
-    f.innerHTML=`<select id="cat">${opts(keys)}${MORE(t)}</select> <button id="get">Find places</button><div id="res"></div>`;
+    if(t==='tent'&&S.size==='s'){f.textContent='Tentacles are only for medium and large games.';return}
+    f.innerHTML=`<select id="cat">${menu(t)}</select> <button id="get">Find places</button><div id="res"></div>`;
+    if([...$('cat').options].some(o=>o.value===chosen[t]&&!o.disabled))$('cat').value=chosen[t];
     $('get').onclick=find;
-    $('cat').onchange=()=>{places=[];pending=null;$('res').innerHTML=''};
+    $('cat').onchange=()=>{chosen[t]=$('cat').value;places=[];pending=null;$('res').innerHTML=''};
   }
   if($('a'))$('a').onclick=()=>{start=me;form()};
   if($('clr'))$('clr').onclick=()=>{shape=[];draw.setLatLngs([]);form()};
@@ -309,7 +306,7 @@ function remember(id,data){
 const TAG={airport:t=>t.aeroway==='aerodrome',hospital:t=>t.amenity==='hospital',library:t=>t.amenity==='library',
  cinema:t=>t.amenity==='cinema',museum:t=>t.tourism==='museum',zoo:t=>t.tourism==='zoo',aquarium:t=>t.tourism==='aquarium',
  park:t=>t.tourism==='theme_park',golf:t=>t.leisure==='golf_course',consulate:t=>/consulate/.test(t.diplomatic),
- peak:t=>t.natural==='peak'&&t.name};
+ peak:t=>t.natural==='peak'&&t.name,parks:t=>t.leisure==='park'&&t.name};
 let running='', pending=null, demZ=0, demId='';
 const dem=new Map();
 async function points(){
@@ -480,9 +477,20 @@ function toLines(geoms){
   }
   return out;
 }
-const MORE=t=>t==='match'?(S.car?'':'<option value="len">Station name length</option>')+extra(ADM)+extra({street:'Street or path',land:'Landmass',...(S.car?{}:{transit:'Transit line'})})
-  :t==='measure'?extra(BORD)+extra({hsr:'High-speed rail line',coast:'Coastline',water:'Body of water',green:'Park',sea:'Sea level'})
-  :S.size==='l'?extra({transit:'Metro line'}):'';
+const POI=['park','zoo','aquarium','golf','museum','cinema'], UTIL=['hospital','library','consulate'];
+const GROUPS={
+  match:{'Transit':['airport','transit','len','street','station'],'Administrative divisions':['adm4','adm6','adm8','adm10'],
+    'Natural features':['peak','land','parks'],'Places of interest':POI,'Public utilities':UTIL},
+  measure:{'Transit':['airport','hsr','station'],'Borders':['bord2','bord4','bord6'],
+    'Natural':['sea','water','coast','peak','green'],'Places of interest':POI,'Public utilities':UTIL},
+  tent:{'Within 1 mile':['museum','library','cinema','hospital'],'Within 15 miles':['transit','zoo','aquarium','park']}
+};
+const NAMES={len:'Station’s name length',street:'Street or path',land:'Landmass',hsr:'High-speed train line',coast:'Coastline',water:'Body of water',green:'Park',sea:'Sea level'};
+const menu=t=>Object.entries(GROUPS[t]).filter(([g])=>g!=='Within 15 miles'||S.size==='l').map(([g,keys])=>`<optgroup label="${g}">`+keys.map(k=>{
+  const off=S.car&&['transit','len','station'].includes(k);
+  const name=k==='transit'?(t==='tent'?'Metro line':'Transit line'):NAMES[k]||ADM[k]||BORD[k]||CATS[k][0];
+  return `<option value="${k}"${off?' disabled':''}>${name}${off?' (rail games only)':''}</option>`}).join('')+'</optgroup>').join('');
+const chosen={};
 async function lineUI(t,c,res){
   const show=(q,html)=>{pending=q;res.innerHTML=html;answers()};
   const none=msg=>{res.textContent=msg};
@@ -556,12 +564,6 @@ function keyOf(t){
   if(t==='thermo'){const m=start?dist(...start,...me):0, v=[50,10,3,.5].find(x=>m>=x)||0;return['t'+v,v?`Thermometer ${v} mi`:'Thermometer under ½ mi']}
   const c=$('cat');return c&&[t+':'+c.value,`${$('type').selectedOptions[0].text}: ${c.selectedOptions[0].text}`];
 }
-function cost(){
-  const t=$('type').value, k=DRAW[t]&&keyOf(t);
-  if(!k){$('cost').textContent='';return}
-  const n=used(k[0])+1, [d,keep]=DRAW[t];
-  $('cost').textContent=`${n>1?`Asked ${n-1}× before`:'First time'} · hider draws ${d*n}, keeps ${keep*n}`;
-}
 function tell(q){
   const n=used(q.key), [d,keep]=DRAW[q.kind];
   $('popt').textContent=q.title;$('popn').textContent=n+'×';
@@ -569,7 +571,6 @@ function tell(q){
   $('pop').hidden=false;
 }
 function answers(){
-  cost();
   document.querySelectorAll('#form [data-a]').forEach(b=>b.onclick=()=>{
     const t=$('type').value, q={type:t,yes:b.dataset.a==='1',ans:b.textContent,p:me}, k=DRAW[t]&&keyOf(t);
     if(k){q.key=k[0];q.title=k[1];q.kind=t}
@@ -673,7 +674,7 @@ async function receive(msg){
     for(const[id,q]of Object.entries(n.qs))if(!S.qs[id]||q.del&&!S.qs[id].del){if(q.key&&!S.qs[id])fresh=q;S.qs[id]=q;got=true}
     extra=Object.entries(S.qs).some(([id,q])=>!n.qs[id]||q.del&&!n.qs[id].del);
   }
-  if(got){save();apply();cost();if(fresh)tell(fresh)}
+  if(got){save();apply();if(fresh)tell(fresh)}
   if(extra)send();
 }
 $('join').onclick=async()=>{
@@ -692,7 +693,6 @@ try{if(localStorage.jlc){$('code').value=localStorage.jlc;$('join').click()}}cat
 [...$('type').options].forEach(o=>{const b=document.createElement('button');b.textContent=o.text;b.onclick=()=>{$('type').value=o.value;form()};$('chips').append(b)});
 $('type').hidden=true;
 $('popok').onclick=()=>$('pop').hidden=true;
-$('form').addEventListener('input',cost);$('form').addEventListener('change',cost);
 new ResizeObserver(()=>map.invalidateSize()).observe($('map'));
 apply();
 if(has()&&!S.on)map.fitBounds(bounds());

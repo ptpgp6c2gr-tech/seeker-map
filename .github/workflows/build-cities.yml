@@ -1,0 +1,68 @@
+name: Build city files
+on:
+  workflow_dispatch:
+    inputs:
+      city:
+        description: City id from cities.json, or all
+        default: all
+permissions:
+  contents: write
+  pages: write
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    outputs:
+      ids: ${{ steps.s.outputs.ids }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: s
+        env:
+          CITY: ${{ inputs.city }}
+        run: python3 -c "import json,os;c=os.environ['CITY'];print('ids='+json.dumps(list(json.load(open('build/cities.json'))) if c=='all' else [c]))" >> "$GITHUB_OUTPUT"
+  build:
+    needs: list
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        id: ${{ fromJSON(needs.list.outputs.ids) }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y osmium-tool && pip install osmium shapely pillow
+      - run: python build/build_city.py ${{ matrix.id }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: city-${{ matrix.id }}
+          path: |
+            ${{ matrix.id }}.city
+            ${{ matrix.id }}.streets
+  publish:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: city-*
+          merge-multiple: true
+      - name: Copy libraries and city list into the site
+        run: |
+          mkdir -p vendor
+          curl -fsSL -o vendor/leaflet.js https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js
+          curl -fsSL -o vendor/leaflet.css https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css
+          curl -fsSL -o vendor/delaunator.js https://cdn.jsdelivr.net/npm/delaunator@5.0.1/delaunator.min.js
+          curl -fsSL -o vendor/mqtt.js https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js
+          cp build/cities.json cities.json
+      - name: Commit and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name city-builder
+          git config user.email actions@users.noreply.github.com
+          git add vendor cities.json *.city *.streets
+          git commit -m "Update city files" || exit 0
+          git pull --rebase
+          git push
+          gh api -X POST repos/${{ github.repository }}/pages/builds

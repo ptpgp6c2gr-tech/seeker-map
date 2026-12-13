@@ -27,6 +27,7 @@ li{margin:4px 0}
 #busy[hidden]{display:none}
 #busy i{flex:none;width:30px;height:30px;border:4px solid #fff6;border-top-color:#fff;border-radius:50%;animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(1turn)}}
+[hidden]{display:none!important}
 </style>
 </head>
 <body>
@@ -36,6 +37,7 @@ li{margin:4px 0}
 <div id="panel">
 <div id="setup">
 <input id="city" placeholder="City name"><button id="find">Find city</button><br>
+<select id="mode"><option value="rail">Rail stations</option><option value="car">Car game (circle only, no rail)</option></select>
 <select id="size"><option value="s">Small game</option><option value="m" selected>Medium game</option><option value="l">Large game</option></select>
 <select id="rad"><option value="0.75">15-minute walk (¾ mi)</option><option value="0.5">½ mile</option><option value="0.25">¼ mile</option></select>
 <button id="load" class="go">Draw search circle</button> <button id="redo">Clear circle</button> <button id="back">Undo station removal</button>
@@ -45,6 +47,8 @@ li{margin:4px 0}
 <button id="start" class="go">Start game</button>
 </div>
 <div id="game" hidden>
+<button id="exit" class="go" hidden>Show whole map</button>
+<button id="zonepin">Hiding zone at my pin</button>
 <button id="gps">Use my GPS</button> <small>or tap the map to place your pin</small><br>
 <select id="type"><option value="radar">Radar</option><option value="thermo">Thermometer</option><option value="match">Matching</option><option value="measure">Measuring</option><option value="tent">Tentacles</option><option value="shade">Manual shade</option></select>
 <div id="form"></div>
@@ -81,6 +85,12 @@ function test(q){
   if(q.type==='radar')return(a,b)=>(d(a,b,p)<=q.d)===q.yes;
   if(q.type==='thermo')return(a,b)=>(d(a,b,q.b)<d(a,b,p))===q.yes;
   if(q.type==='shade')return(a,b)=>inside(q.poly,a,b)===q.yes;
+  if(q.lines){
+    const E=q.lines.flatMap(l=>l.slice(1).map((b,i)=>[l[i],b]));
+    if(q.type==='match')return(a,b)=>inEdges(E,a,b)===q.yes;
+    const m=E.reduce((n,e)=>Math.min(n,segDist(...p,e)),1e9), dy=m/69;
+    return(a,b)=>{const dx=dy/Math.cos(a*R);
+      return E.some(([u,v])=>Math.min(u[0],v[0])<=a+dy&&Math.max(u[0],v[0])>=a-dy&&Math.min(u[1],v[1])<=b+dx&&Math.max(u[1],v[1])>=b-dx&&segDist(a,b,[u,v])<m)===q.yes}}
   if(q.type==='measure'){const m=near(q.pts,...p)[1];return(a,b)=>(near(q.pts,a,b)[1]<m)===q.yes}
   if(q.type==='match'){
     const key=(a,b)=>{const i=near(q.pts,a,b)[0];return q.len?q.pts[i][2].length:i}, k=key(...p);
@@ -125,15 +135,23 @@ function segDist(a,b,[p,q]){
 }
 const ok=(a,b)=>tests.every(f=>f(a,b));
 
+let focus=null;
+const zoneR=()=>S.size==='l'?.5:.25;
+function showZone(p){focus=p;apply();if(p)map.fitBounds(L.latLng(p).toBounds(zoneR()*1609.34*2.6));else map.fitBounds(bounds())}
 const Area=L.GridLayer.extend({createTile(c){
   const el=document.createElement('canvas');el.width=el.height=256;
-  if(!S.st.length)return el;
+  if(!S.st.length&&!S.car)return el;
   const g=el.getContext('2d'), ll=(x,y)=>map.unproject([c.x*256+x,c.y*256+y],c.z);
+  if(focus){
+    for(let y=0;y<256;y+=4)for(let x=0;x<256;x+=4){const p=ll(x+2,y+2);
+      g.fillStyle=dist(p.lat,p.lng,...focus)<=zoneR()&&ok(p.lat,p.lng)?'rgba(214,0,109,.4)':'rgba(40,45,60,.55)';g.fillRect(x,y,4,4)}
+    return el;
+  }
   const nw=ll(-4,-4), se=ll(260,260), dy=S.r/69, dx=dy/Math.cos(nw.lat*R);
   const hit=(p,q,my,mx)=>Math.min(p[0],q[0])<nw.lat+my&&Math.max(p[0],q[0])>se.lat-my&&Math.min(p[1],q[1])<se.lng+mx&&Math.max(p[1],q[1])>nw.lng-mx;
   const st=S.st.filter(s=>hit(s,s,dy,dx)), near_=[...edges.fill,...edges.links].filter(([p,q])=>hit(p,q,dy,dx));
   const row=edges.fill.filter(([p,q])=>Math.max(p[0],q[0])>se.lat&&Math.min(p[0],q[0])<nw.lat);
-  const zone=p=>st.some(s=>dist(p.lat,p.lng,s[0],s[1])<=S.r)||inEdges(row,p.lat,p.lng)||near_.some(e=>segDist(p.lat,p.lng,e)<=S.r);
+  const zone=p=>S.car?dist(p.lat,p.lng,S.car[0],S.car[1])<=S.car[2]:st.some(s=>dist(p.lat,p.lng,s[0],s[1])<=S.r)||inEdges(row,p.lat,p.lng)||near_.some(e=>segDist(p.lat,p.lng,e)<=S.r);
   const Z=[];
   for(let j=0;j<66;j++)for(let i=0;i<66;i++){const p=ll(i*4-2,j*4-2);Z.push(zone(p)&&p)}
   for(let y=0;y<64;y++)for(let x=0;x<64;x++){
@@ -163,7 +181,7 @@ function render(){
   tests=live.map(([,q])=>test(q));
   out=new Set([...gone].map(k=>S.st[k]));
   dots.clearLayers();let n=0;
-  edges=outline();
+  edges=outline();if(focus)L.circle(focus,{radius:zoneR()*1609.34,color:'#14213d',fill:false,interactive:false}).addTo(dots);
   S.st.forEach((s,k)=>{
     const yes=!gone.has(k)&&possible(s);n+=yes;
     const m=L.circleMarker([s[0],s[1]],{radius:S.on?5:8,color:'#14213d',weight:2,fillColor:yes?'#d6006d':'#999',fillOpacity:1,bubblingMouseEvents:false}).addTo(dots);
@@ -171,11 +189,16 @@ function render(){
     const box=document.createElement('div');
     box.innerHTML=`<b>${esc(s[2])}</b><br><button>Hiding zone</button> <button>Rule out</button>`;
     const[z,x]=box.querySelectorAll('button');
-    z.onclick=()=>L.circle([s[0],s[1]],{radius:(S.size==='l'?.5:.25)*1609.34,color:'#14213d'}).addTo(dots);
+    z.onclick=()=>showZone([s[0],s[1]]);
     x.onclick=()=>add({type:'drop',k,label:'Ruled out '+s[2]});
     m.bindPopup(box);
   });
   $('count').textContent=S.st.length?`${n} of ${S.st.length} stations possible`:'No stations loaded';
+  if(S.car){
+    const[la,lo,mi]=S.car;let all=0,left=0;
+    for(let i=-20;i<=20;i++)for(let j=-20;j<=20;j++){if(i*i+j*j>400)continue;all++;if(ok(la+i/20*mi/69.05,lo+j/20*mi/69.17/Math.cos(la*R)))left++}
+    $('count').textContent=`${Math.round(100*left/all)}% of the area still possible`;
+  }
   area.redraw();
   const seen={};$('log').innerHTML='';
   live.forEach(([id,q])=>{
@@ -188,18 +211,23 @@ function render(){
 function save(){try{localStorage.jl=JSON.stringify(S)}catch(e){}}
 function changed(){save();apply();send()}
 function edit(){S.t=Date.now();changed()}
-const bounds=()=>{const b=L.latLngBounds(S.st.map(s=>[s[0],s[1]])), d=S.r/55;
+const has=()=>S.car||S.st.length;
+const bounds=()=>{if(S.car)return L.latLng(S.car[0],S.car[1]).toBounds(S.car[2]*3300);const b=L.latLngBounds(S.st.map(s=>[s[0],s[1]])), d=S.r/55;
   return L.latLngBounds([b.getSouth()-d,b.getWest()-d],[b.getNorth()+d,b.getEast()+d])};
 function lock(){
   map.setMaxBounds(null);map.setMinZoom(0);map.invalidateSize();
-  if(!S.on||!S.st.length)return;
+  if(!S.on||!has())return;
   const b=bounds();map.fitBounds(b,{animate:false});map.setMinZoom(map.getZoom());
   map.options.maxBoundsViscosity=1;map.setMaxBounds(b.pad(.1));
 }
 function apply(){
-  const on=!!S.on;$('setup').hidden=on;$('game').hidden=!on;
+  const on=!!S.on;if(!on)focus=null;$('exit').hidden=!focus;$('setup').hidden=on;$('game').hidden=!on;
   if(!on){$('size').value=S.size;$('rad').value=S.r;$('tight').value=S.tight||3.5}
-  $('start').hidden=!S.st.length;
+  $('start').hidden=!has();
+  if(has())$('mode').value=S.car?'car':'rail';
+  const car=$('mode').value==='car';
+  $('rad').hidden=$('back').hidden=$('tight').parentElement.hidden=car;
+  $('load').textContent='Draw search circle';$('zonepin').hidden=!S.car||!!focus;
   render();
   if(on!==locked){locked=on;lock();form();if(on)prefetch()}
 }
@@ -232,8 +260,8 @@ function form(){
   if(t==='shade')f.innerHTML=`Tap the map to outline an area (${shape.length} points). The hider is:<br>${btns('Inside','Outside')} <button id="clr">Clear</button><br><input id="note" placeholder="What was asked?">`;
   if(t==='match'||t==='measure'||t==='tent'){
     if(t==='tent'&&S.size==='s'){f.textContent='Tentacles are only for medium and large games.';return}
-    const keys=t==='tent'?['museum','library','cinema','hospital',...(S.size==='l'?['zoo','aquarium','park']:[])]:Object.keys(CATS);
-    f.innerHTML=`<select id="cat">${opts(keys)}${t==='match'?'<option value="len">Station name length</option>':''}</select> <button id="get">Find places</button><div id="res"></div>`;
+    const keys=t==='tent'?['museum','library','cinema','hospital',...(S.size==='l'?['zoo','aquarium','park']:[])]:Object.keys(CATS).filter(k=>!S.car||k!=='station');
+    f.innerHTML=`<select id="cat">${opts(keys)}${t==='match'?(S.car?'':'<option value="len">Station name length</option>')+extra(ADM):t==='measure'?extra(BORD):''}</select> <button id="get">Find places</button><div id="res"></div>`;
     $('get').onclick=find;
     $('cat').onchange=()=>{places=[];$('res').innerHTML=''};
   }
@@ -244,7 +272,8 @@ function form(){
 // download every category once per game, so later searches are instant
 let store={id:'',data:{}};
 try{store=JSON.parse(localStorage.jlp)||store}catch(e){}
-const boxFor=pad=>{const la=S.st.map(s=>s[0]), lo=S.st.map(s=>s[1]);
+const boxFor=pad=>{
+  const b=S.car&&bounds(), pts=b?[[b.getSouth(),b.getWest()],[b.getNorth(),b.getEast()]]:S.st, la=pts.map(s=>s[0]), lo=pts.map(s=>s[1]);
   return[Math.min(...la)-pad,Math.min(...lo)-pad,Math.max(...la)+pad,Math.max(...lo)+pad]};
 const areaId=()=>String(boxFor(.3));
 const toPlace=e=>{const p=e.center||e;return[+p.lat.toFixed(5),+p.lon.toFixed(5),e.tags.name||'Unnamed']};
@@ -257,7 +286,7 @@ const TAG={airport:t=>t.aeroway==='aerodrome',hospital:t=>t.amenity==='hospital'
  park:t=>t.tourism==='theme_park',golf:t=>t.leisure==='golf_course',consulate:t=>/consulate/.test(t.diplomatic),
  peak:t=>t.natural==='peak'&&t.name,pass:t=>t.mountain_pass==='yes'};
 async function prefetch(){
-  if(!S.st.length)return;
+  if(!has())return;
   const id=areaId(), keys=Object.keys(TAG), note=$('ready');
   if(store.id===id&&keys.every(k=>store.data[k])){note.textContent='Places saved. Searches are instant.';return}
   note.textContent='Downloading places in the background…';
@@ -267,10 +296,49 @@ async function prefetch(){
     note.textContent='Places saved. Searches are instant.';
   }catch(e){note.textContent='Download failed. Each search will fetch on its own.'}
 }
+const ADM={adm4:'1st division (state)',adm6:'2nd division (county)',adm8:'3rd division (city or town)',adm10:'4th division (borough or ward)'};
+const BORD={bord2:'International border',bord4:'1st division border (state)',bord6:'2nd division border (county)'};
+const extra=o=>Object.entries(o).map(([k,v])=>`<option value="${k}">${v}</option>`).join('');
+function toLines(geoms){
+  const out=[];
+  for(const g of geoms){
+    let run=[];
+    const end=()=>{if(run.length>1)out.push(L.LineUtil.simplify(run,.03).map(o=>o.ll));run=[]};
+    for(const p of g){if(!p){end();continue}const o=L.point(p.lon*Math.cos(p.lat*R)*69.17,p.lat*69.05);o.ll=[+p.lat.toFixed(4),+p.lon.toFixed(4)];run.push(o)}
+    end();
+  }
+  return out;
+}
+async function findLines(c){
+  const n=c.replace(/\D/g,''), level=`["boundary"="administrative"]["admin_level"${n==='10'?'~"^(9|10)$"':`="${n}"`}]`;
+  if(ADM[c]){
+    const[r]=await overpass(`is_in(${me})->.a;rel(pivot.a)${level};out geom;`);
+    return r&&{name:r.tags.name,lines:toLines(r.members.filter(m=>m.type==='way'&&m.geometry).map(m=>m.geometry))};
+  }
+  for(const pad of[1,6,20]){
+    const box=boxFor(pad), els=await overpass(`rel${level}(${box});way(r)(${box})["maritime"!="yes"];out geom(${box});`);
+    const lines=toLines(els.filter(e=>e.geometry).map(e=>e.geometry));
+    if(lines.length)return{lines};
+  }
+}
 async function find(){
-  if(!S.st.length)return alert('Load stations first.');
+  if(!has())return alert('Set up the search area first.');
   const t=$('type').value, c=$('cat').value, res=$('res'), far=c==='zoo'||c==='aquarium'||c==='park';
   const d=far?15:1;
+  if(ADM[c]||BORD[c]){
+    busy('Searching for boundaries, please wait…');
+    try{
+      const r=await findLines(c);
+      if(!r)res.textContent='None found here. Check your pin.';
+      else{
+        places=r.lines;
+        const m=Math.min(...places.flatMap(l=>l.slice(1).map((b,i)=>segDist(...me,[l[i],b]))));
+        res.innerHTML=ADM[c]?`You are in <b>${esc(r.name)}</b><br>${btns('Same','Different')}`:`Nearest border is <b>${m.toFixed(1)} mi</b> from you<br>${btns('Closer','Further')}`;
+        answers();
+      }
+    }catch(e){res.textContent='Map data server is busy. Try again in a minute.'}
+    busy();return;
+  }
   busy('Searching for places, please wait…');
   try{
     if(c==='station'||c==='len')places=S.st;
@@ -300,7 +368,7 @@ function answers(){
     if(t==='thermo'){q.p=start;q.b=me;q.label=`Thermometer ${dist(...start,...me).toFixed(2)} mi`;start=null}
     if(t==='shade'){if(shape.length<3)return alert('Tap at least 3 points.');q.poly=shape;q.label=$('note').value||'Manual shade';shape=[];draw.setLatLngs([])}
     if(t==='match'||t==='measure'||t==='tent'){
-      const c=$('cat').value;q.len=c==='len';q.pts=places;
+      const c=$('cat').value;q.len=c==='len';if(ADM[c]||BORD[c])q.lines=places;else q.pts=places;
       q.label=`${$('type').selectedOptions[0].text}: ${$('cat').selectedOptions[0].text}`;
       if(t==='tent'){q.d=c==='zoo'||c==='aquarium'||c==='park'?15:1;q.i=+$('pick').value;q.ans=$('pick').selectedOptions[0].text.replace(/</g,'')}
     }
@@ -308,6 +376,7 @@ function answers(){
   });
 }
 $('type').onchange=form;
+$('exit').onclick=()=>showZone(null);
 const active=()=>Object.keys(S.qs).filter(k=>!S.qs[k].del).sort();
 $('undo').onclick=()=>{const k=active().pop();if(k){S.qs[k]={del:1};changed()}};
 $('clear').onclick=()=>{if(!confirm('Clear every question for the whole team?'))return;active().forEach(k=>S.qs[k]={del:1});changed()};
@@ -337,6 +406,10 @@ cv.addEventListener('pointermove',e=>{if(c0)ring.setRadius(map.distance(c0,map.m
 cv.addEventListener('pointerup',()=>{if(!c0)return;const c=c0,m=ring.getRadius();c0=null;drawing(false);if(m>400)load(c,m);else ring.remove()});
 cv.addEventListener('pointercancel',()=>{c0=null;drawing(false)});
 async function load(c,m){
+  if($('mode').value==='car'){
+    S={t:0,on:false,car:[+c.lat.toFixed(5),+c.lng.toFixed(5),+(m/1609.34).toFixed(2)],r:S.r,size:$('size').value,st:[],qs:{},rm:[]};
+    ring.remove();edit();map.fitBounds(bounds());return;
+  }
   $('load').disabled=true;const mine=++seq;
   busy('Searching for stations, please wait…');
   try{
@@ -357,7 +430,9 @@ async function load(c,m){
   }catch(e){if(mine!==seq)return;busy();if(e===0)alert('Map data server is still busy. Try again in a minute.')}
   $('load').disabled=false;busy();apply();
 }
-$('redo').onclick=()=>{seq++;busy();drawing(false);$('load').disabled=false;if(ring)ring.remove();S.st=[];S.rm=[];edit()};
+$('redo').onclick=()=>{seq++;busy();drawing(false);$('load').disabled=false;if(ring)ring.remove();S.st=[];S.car=null;S.rm=[];edit()};
+$('mode').onchange=()=>{if(ring)ring.remove();S.st=[];S.car=null;S.rm=[];edit()};
+$('zonepin').onclick=()=>showZone(me);
 $('rad').onchange=()=>{S.r=+$('rad').value;edit()};
 $('size').onchange=()=>{S.size=$('size').value;edit()};
 $('start').onclick=()=>{if(ring)ring.remove();S.on=true;S.qs={};edit()};
@@ -401,7 +476,7 @@ $('join').onclick=async()=>{
 };
 try{if(localStorage.jlc){$('code').value=localStorage.jlc;$('join').click()}}catch(e){}
 apply();
-if(S.st.length&&!S.on)map.fitBounds(bounds());
+if(has()&&!S.on)map.fitBounds(bounds());
 </script>
 </body>
 </html>

@@ -249,7 +249,7 @@ async function overpass(q){
     try{const r=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',body:new URLSearchParams({data:'[out:json][timeout:60];'+q})});
       if(r.ok)return(await r.json()).elements}catch(e){}
     if(!$('busy').hidden)busy('The map server is busy. Still trying, please wait…');
-    if(i<4)await new Promise(f=>setTimeout(f,5000*i));
+    if(i<4)await new Promise(f=>setTimeout(f,2000*i));
   }
   throw 0;
 }
@@ -272,7 +272,12 @@ function form(){
 }
 // download every category once per game, so later searches are instant
 let store={id:'',data:{}};
-try{store=JSON.parse(localStorage.jlp)||store}catch(e){}
+let db=null;
+const ready=new Promise(done=>{
+  try{const r=indexedDB.open('jl',1);r.onerror=done;r.onupgradeneeded=()=>r.result.createObjectStore('c');
+    r.onsuccess=()=>{db=r.result;const g=db.transaction('c').objectStore('c').get('s');g.onerror=done;g.onsuccess=()=>{store=g.result||store;done()}}}
+  catch(e){done()}
+});
 const boxFor=pad=>{
   const b=S.car&&bounds(), pts=b?[[b.getSouth(),b.getWest()],[b.getNorth(),b.getEast()]]:S.st, la=pts.map(s=>s[0]), lo=pts.map(s=>s[1]);
   return[Math.min(...la)-pad,Math.min(...lo)-pad,Math.max(...la)+pad,Math.max(...lo)+pad]};
@@ -280,7 +285,7 @@ const areaId=()=>String(boxFor(.3));
 const toPlace=e=>{const p=e.center||e;return[+p.lat.toFixed(5),+p.lon.toFixed(5),e.tags.name||'Unnamed']};
 function remember(id,data){
   store={id,data:{...(store.id===id?store.data:{}),...data}};
-  try{localStorage.jlp=JSON.stringify(store)}catch(e){}
+  try{if(db)db.transaction('c','readwrite').objectStore('c').put(store,'s')}catch(e){}
 }
 const TAG={airport:t=>t.aeroway==='aerodrome',hospital:t=>t.amenity==='hospital',library:t=>t.amenity==='library',
  cinema:t=>t.amenity==='cinema',museum:t=>t.tourism==='museum',zoo:t=>t.tourism==='zoo',aquarium:t=>t.tourism==='aquarium',
@@ -301,7 +306,15 @@ const dl=(p,E)=>E.reduce((n,e)=>Math.min(n,segDist(...p,e)),1e9);
 async function fetchKey(k){
   const box=p=>`(${boxFor(p)})`, both=(sel,b)=>`(way${sel}${b};rel${sel}${b};);`;
   const level=n=>`["boundary"="administrative"]["admin_level"${n==='10'?'~"^(9|10)$"':`="${n}"`}]`;
-  if(k.startsWith('adm'))return named(await overpass(`rel${level(k.slice(3))}${box(.02)};out geom;`));
+  if(k==='divs'){
+    const b=box(.25), els=await overpass(`rel["boundary"="administrative"]["admin_level"~"^(2|4|6|8|9|10)$"]${b};out body;way(r)${b};out geom${b};`);
+    const ways=new Map(els.filter(e=>e.type==='way'&&e.geometry).map(e=>[e.id,e]));
+    return els.filter(e=>e.type==='relation').map(r=>{
+      const w=r.members.map(m=>m.type==='way'&&ways.get(m.ref)).filter(Boolean), sea=x=>!!x.tags&&x.tags.maritime==='yes';
+      return{id:r.id,level:+r.tags.admin_level,lines:toLines(w.filter(x=>!sea(x)).map(x=>x.geometry)),wet:toLines(w.filter(sea).map(x=>x.geometry))};
+    });
+  }
+  if(k==='bord4'||k==='bord6'){const l=(await get('divs')).filter(x=>x.level===+k.slice(4)).flatMap(x=>x.lines);if(l.length)return l}
   if(k.startsWith('bord')||k==='hsr'||k==='coast'){
     for(const pad of k==='hsr'?[1,6]:[1,6,15]){
       const b=box(pad), els=await overpass(k==='hsr'?`way["highspeed"="yes"]${b};out geom${b};`:k==='coast'?`way["natural"="coastline"]${b};out geom${b};`:`rel${level(k.slice(4))}${b};way(r)${b}["maritime"!="yes"];out geom${b};`);
@@ -320,10 +333,18 @@ async function fetchKey(k){
   }
   return Object.values(by);
 }
-async function get(k){
+const jobs={};
+function get(k){
   const id=areaId();
-  if(store.id===id&&store.data[k])return store.data[k];
-  const d=await fetchKey(k);remember(id,{[k]:d});return d;
+  if(store.id===id&&store.data[k])return Promise.resolve(store.data[k]);
+  return jobs[id+k]||(jobs[id+k]=fetchKey(k).then(d=>{remember(id,{[k]:d});return d}).finally(()=>delete jobs[id+k]));
+}
+// is there an odd number of border crossings between two points?
+function crosses(p,s,E){
+  const side=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])>0;
+  let odd=false;
+  for(const[u,v]of E)if(side(p,s,u)!==side(p,s,v)&&side(u,v,p)!==side(u,v,s))odd=!odd;
+  return odd;
 }
 async function terrain(){
   const id=areaId();if(demId===id)return;
@@ -345,15 +366,17 @@ function elev(a,b){
 }
 async function prefetch(){
   if(running||!has())return;
-  running=true;
-  const note=$('ready'), keys=['adm4','adm6','adm8','adm10','bord2','bord4','bord6','hsr','coast','water','green','island','transit'];
-  const tasks=[points,...keys.map(k=>()=>get(k)),terrain];
-  let n=0,failed=0;
-  for(const task of tasks){
-    note.textContent=`Downloading map data: ${++n} of ${tasks.length}…`;
-    try{await task();if(Object.values(S.qs).some(q=>q.ref||q.type==='sea'))render()}catch(e){failed++}
-  }
-  note.textContent=failed?`${failed} downloads failed. Those will retry when used.`:'All map data saved. Searches are instant.';
+  running=true;await ready;
+  const note=$('ready');
+  const tasks=[points,...['divs','transit','bord4','bord6','green','water','coast','hsr','island'].map(k=>()=>get(k)),terrain];
+  const total=tasks.length;let n=0,failed=0;
+  note.textContent=`Downloading map data: 0 of ${total}…`;
+  const work=async()=>{while(tasks.length){
+    try{await tasks.shift()();if(Object.values(S.qs).some(q=>q.ref||q.type==='sea'))render()}catch(e){failed++}
+    note.textContent=`Downloading map data: ${++n} of ${total}…`;
+  }};
+  await Promise.all([work(),work()]);
+  note.textContent=failed?`${failed} downloads failed. Those will retry when used.`:'All map data saved. Searches are fast.';
   running=false;
 }
 const need=k=>{const d=store.id===areaId()&&store.data[k];if(!d)prefetch();return d};
@@ -371,12 +394,13 @@ function special(q){
   const p=q.p;
   if(q.type==='sea')return(a,b)=>{const h=elev(a,b);if(h===null){if(!demZ)prefetch();return true}return(Math.abs(h)<Math.abs(q.h))===q.yes};
   if(q.type==='street'){const f=within(segsOf(q.lines),q.yes?.05:.02);return(a,b)=>f(a,b)===q.yes}
+  if(q.type==='div'&&!q.rel)return()=>true;
   const d=need(q.ref);
   if(!d)return()=>true;
   if(q.type==='bmeas'){const E=segsOf(d), f=within(E,dl(p,E));return(a,b)=>f(a,b)===q.yes}
-  if(q.type==='div'||q.type==='land'){
+  if(q.type==='div'){const x=d.find(x=>x.id===q.rel), E=x?segsOf([...x.lines,...x.wet]):[];return(a,b)=>!crosses(p,[a,b],E)===q.yes}
+  if(q.type==='land'){
     const areas=d.map(x=>segsOf(x.lines)), id=(a,b)=>areas.findIndex(E=>inEdges(E,a,b));
-    if(q.type==='div'){const E=areas[d.findIndex(x=>x.name===q.name)]||[];return(a,b)=>inEdges(E,a,b)===q.yes}
     const k=id(...p);return(a,b)=>(id(a,b)===k)===q.yes;
   }
   if(q.type==='online'){
@@ -422,10 +446,14 @@ async function lineUI(t,c,res){
     const all=await overpass(`way["highway"]["name"="${best.replace(/["\\]/g,'\\$&')}"](${boxFor(0)});out geom;`);
     return show({type:'street',lines:toLines(G(all))},`Your street: <b>${esc(best)}</b><br>${yn}`);
   }
+  if(c.startsWith('adm')){
+    const n=c.slice(3), lv=`["boundary"="administrative"]["admin_level"${n==='10'?'~"^(9|10)$"':`="${n}"`}]`;
+    const[[r]]=await Promise.all([overpass(`is_in(${me})->.a;rel(pivot.a)${lv};out tags;`),get('divs')]);
+    return r?show({type:'div',ref:'divs',rel:r.id,name:r.tags.name},`You are in <b>${esc(r.tags.name)}</b><br>${yn}`):none('No such division at your pin.');
+  }
   const key=c==='land'?'island':c, d=await get(key);
   const mine=()=>d.find(x=>inEdges(segsOf(x.lines),...me));
   if(c==='land'){const i=mine();return show({type:'land',ref:key},`You are on <b>${esc(i?i.name:'the mainland')}</b><br>${yn}`)}
-  if(c.startsWith('adm')){const r=mine();return r?show({type:'div',ref:c,name:r.name},`You are in <b>${esc(r.name)}</b><br>${yn}`):none('No such division at your pin.')}
   if(c==='transit'){
     let list=d.map(x=>({n:x.name,metro:x.metro,m:dl(me,segsOf(x.lines))})).sort((a,b)=>a.m-b.m);
     if(t==='tent')list=list.filter(x=>x.metro&&x.m<=15);

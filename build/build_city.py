@@ -125,6 +125,7 @@ def natural_earth(name, lat, lng):  # nearest stretch of a world-wide line file
     out = []
     for f in data['features']:
         g = f['geometry']
+        if not g: continue  # the source file has a feature with no shape
         out += [g['coordinates']] if g['type'] == 'LineString' else g['coordinates']
     near = min(miles(lat, lng, p[1], p[0]) for l in out for p in l) + 150
     res = []

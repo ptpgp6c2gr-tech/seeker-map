@@ -18,7 +18,7 @@ jobs:
       - id: s
         env:
           CITY: ${{ inputs.city }}
-        run: python3 -c "import json,os;c=os.environ['CITY'];print('ids='+json.dumps(list(json.load(open('build/cities.json'))) if c=='all' else [c]))" >> "$GITHUB_OUTPUT"
+        run: python3 -c "import json,os;c=os.environ['CITY'];print('ids='+json.dumps(list(json.load(open('build/cities.json'))) if c=='all' else c.split(',')))" >> "$GITHUB_OUTPUT"
   build:
     needs: list
     runs-on: ubuntu-latest
